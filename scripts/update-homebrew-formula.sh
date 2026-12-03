@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Regenerate HomebrewFormula/fini.rb for a release.
-#
-# Usage: scripts/update-homebrew-formula.sh <version> <assets-dir>
-#   <version>    release version without the leading "v" (e.g. 0.4.0)
-#   <assets-dir> directory containing the four released fini-<target>.tar.gz
-#                files and checksums.txt for that version
-#
-# Verifies the tarballs against checksums.txt before computing anything, so a
-# corrupt or tampered download can never end up hashed into the formula.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -20,10 +11,8 @@ ASSETS_DIR="$2"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FORMULA="$REPO_ROOT/HomebrewFormula/fini.rb"
 
-# VERSION is embedded verbatim into a Ruby heredoc below (version "$VERSION"),
-# so it must be restricted to a safe charset before that happens — this
-# guards direct/manual invocations even though the release workflow also
-# validates the tag before calling this script.
+# VERSION is embedded verbatim in the Ruby heredoc below, so restrict it to a safe charset; guards
+# manual invocation even though the release workflow also validates the tag.
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
   echo "error: invalid version '$VERSION' (expected X.Y.Z or X.Y.Z-prerelease)" >&2
   exit 2

@@ -22,8 +22,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # main takes squash merges, so a tag put on a branch commit before
-          # the merge names a commit main never contains.
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; tag the merged commit on main" >&2
             exit 1
@@ -105,9 +103,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write       # create the release
+      contents: write
       id-token: write       # mint OIDC token for build provenance
-      attestations: write   # write the provenance attestation
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -119,9 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          # -mindepth/-maxdepth 2 narrows the scope to where upload-artifact places
-          # one tarball per matrix entry (artifacts/<name>/<file>); rejects any rogue
-          # .tar.gz planted at other depths.
+          # Depth 2 only (artifacts/<name>/<file>): a rogue .tar.gz at other depths is not picked up.
           find artifacts -mindepth 2 -maxdepth 2 -name 'fini-*.tar.gz' -exec mv {} dist/ \;
           ls -la dist/
 
@@ -149,11 +145,10 @@ jobs:
 
   update-homebrew-formula:
     needs: release
-    # The formula follows stable releases only.
     if: ${{ !contains(github.ref_name, '-') }}
     permissions:
-      contents: write       # push the formula branch
-      pull-requests: write  # open the formula PR
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/homebrew-formula.yaml
     with:
       tag: ${{ github.ref_name }}

@@ -1,8 +1,5 @@
 name: Homebrew formula
 
-# Regenerates HomebrewFormula/fini.rb for a released tag and opens a pull
-# request. Called by the release workflow, and runnable by hand for a tag
-# whose release already exists (issue #260).
 on:
   workflow_dispatch:
     inputs:
@@ -23,8 +20,8 @@ jobs:
   update:
     runs-on: ubuntu-latest
     permissions:
-      contents: write       # push the formula branch
-      pull-requests: write  # open the formula PR
+      contents: write
+      pull-requests: write
     env:
       # Read from the environment in every step below, never interpolated
       # into a script: on workflow_dispatch the tag is typed by a person.
@@ -38,8 +35,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Stable tags only: the formula never points at a pre-release, also
-          # when this workflow is started by hand.
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Tag $TAG does not match expected format vX.Y.Z (pre-releases do not update the formula)" >&2
             exit 1
@@ -55,8 +50,6 @@ jobs:
             --pattern 'fini-*.tar.gz' --pattern 'checksums.txt' \
             --dir /tmp/release-assets
 
-      # The script verifies the download against checksums.txt (fail closed)
-      # before hashing anything into the formula.
       - name: Regenerate formula
         run: bash scripts/update-homebrew-formula.sh "${TAG#v}" /tmp/release-assets
 

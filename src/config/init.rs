@@ -1,10 +1,7 @@
-//! Template generation for `--init` command
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Template fini.toml with documentation
 pub const FINI_TOML_TEMPLATE: &str = r#"# fini.toml - Configuration for fini file normalizer
 # https://github.com/tsukasaI/fini
 #
@@ -81,9 +78,6 @@ pub const FINI_TOML_TEMPLATE: &str = r#"# fini.toml - Configuration for fini fil
 # max_file_size = 10485760
 "#;
 
-/// Generate fini.toml in `dir` (an empty path means the current directory).
-///
-/// Returns an error if fini.toml already exists.
 pub fn generate_init_file(dir: &Path) -> io::Result<PathBuf> {
     let path = dir.join("fini.toml");
 
@@ -138,10 +132,7 @@ mod tests {
         assert!(parsed.is_ok());
     }
 
-    /// Uncommenting every `# key = value` line in the generated template must still
-    /// produce valid, schema-conformant TOML (regression test for issue #82, where
-    /// `exclude` was placed inside `[normalize]` and uncommenting it broke
-    /// `deny_unknown_fields`).
+    /// issue #82
     #[test]
     fn test_template_fully_uncommented_is_valid_toml() {
         let mut in_array = false;

@@ -42,10 +42,8 @@ runs:
       run: |
         set -euo pipefail
         if [ "$INPUT_VERSION" = "latest" ]; then
-          # Authenticated: the unauthenticated api.github.com rate limit
-          # (60 req/hour per source IP, shared by every job on the runner
-          # pool) made this intermittently fail on busy runners; the
-          # workflow's own GITHUB_TOKEN raises that to 1000/hour (issue #97).
+          # Authenticated: the unauthenticated rate limit (60/hour per source IP, shared across the
+          # runner pool) failed intermittently (issue #97).
           VERSION=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/tsukasaI/fini/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
           if [ -z "$VERSION" ]; then
             echo "::error::Failed to resolve latest fini version" >&2
@@ -59,7 +57,6 @@ runs:
             echo "::error::Invalid version '$INPUT_VERSION' (expected vX.Y.Z or X.Y.Z)" >&2
             exit 1
           fi
-          # Release tags carry the `v`; `0.7.0` means `v0.7.0`.
           VERSION="v${INPUT_VERSION#v}"
         fi
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -88,22 +85,17 @@ runs:
         TARBALL="fini-${TARGET}.tar.gz"
         BASE="https://github.com/tsukasaI/fini/releases/download/${VERSION}"
 
-        # Install outside the consumer's checkout: extracting into the
-        # default working directory ($GITHUB_WORKSPACE, the caller's repo)
-        # would leave the fini binary sitting in their tree (visible to
-        # git status, other steps, and fini's own future scans of that
-        # repo), and adding that whole directory to PATH would let any
-        # same-named file already in the repo root shadow a real command
-        # for the rest of the job (issue #96).
+        # Outside the consumer's checkout: extracting into $GITHUB_WORKSPACE would leave the binary
+        # in their tree (visible to git status and fini's own scans) and put the repo root on PATH,
+        # where a same-named file shadows a real command (issue #96).
         INSTALL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/fini-install.XXXXXX")"
         cd "$INSTALL_DIR"
 
-        # Download tarball and checksums (separate steps so we can verify before extracting).
         curl -fsSL --retry 3 -o "$TARBALL"     "${BASE}/${TARBALL}"
         curl -fsSL --retry 3 -o checksums.txt  "${BASE}/checksums.txt"
 
-        # Verify SHA-256. The release workflow records checksums as `<sha>  <dir>/<name>`,
-        # so strip any leading path component before matching against our local file.
+        # Strip a leading `<dir>/`: early releases wrote checksums.txt entries as `<sha>  <dir>/<name>`,
+        # and `version` can still select one of them.
         EXPECTED=$(awk -v name="$TARBALL" '{
           n = $NF; sub(".*/", "", n);
           if (n == name) { print $1; exit }
@@ -119,9 +111,8 @@ runs:
         fi
         echo "Checksum verified: $TARBALL ($ACTUAL)"
 
-        # Verify SLSA build provenance. Hard-fail when enabled so a missing attestation
-        # cannot be silently accepted (which would let an attacker bypass verification by
-        # simply omitting the provenance from a forged release).
+        # Hard-fail when enabled: a missing attestation must not be accepted, or a forged release
+        # could bypass verification by omitting provenance.
         if [ "$VERIFY_ATTESTATION" = "true" ]; then
           if ! command -v gh >/dev/null 2>&1; then
             echo "::error::verify-attestation=true but the gh CLI is not installed on this runner" >&2
@@ -146,10 +137,8 @@ runs:
         FINI_FILES: ${{ inputs.files }}
       run: |
         set -euo pipefail
-        # Split FINI_FILES on whitespace into an array so callers can still pass multiple
-        # paths (e.g. "src/ tests/") without exposing the value to shell metacharacter
-        # interpretation. `read -ra` performs pure word-splitting — no command/parameter
-        # or pathname expansion happens because each element is passed quoted below.
+        # Array, not an unquoted expansion: multiple paths still work without shell metacharacter
+        # interpretation; read -ra does pure word-splitting.
         FILES_ARR=()
         if [ -n "$FINI_FILES" ]; then
           read -ra FILES_ARR <<<"$FINI_FILES"

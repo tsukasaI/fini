@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# Regression test for scripts/update-homebrew-formula.sh's version validation
-# (issue #90: a malicious/malformed tag name must never reach the Ruby
-# heredoc that embeds it into HomebrewFormula/fini.rb).
-#
-# Assets are built as real (valid) release assets so the run reaches the
-# version-embedding step for every case; without the validation fix this
-# test fails because the malicious cases would successfully rewrite the
-# formula with injected content.
-#
-# Run manually: bash scripts/test-update-homebrew-formula.sh
+# Version-validation cases: issue #90.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,7 +40,6 @@ run_script() {
   (cd "$FAKE_REPO" && bash scripts/update-homebrew-formula.sh "$1" "$ASSETS_DIR")
 }
 
-# --- Malicious tag-shaped argument must be rejected (exit 2), formula untouched ---
 reset_formula
 MALICIOUS='0.5.0"; echo pwned; x="'
 set +e
@@ -60,7 +50,6 @@ set -e
 [ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by malicious version '$MALICIOUS'"
 echo "PASS: malicious version (quote injection) rejected with exit 2, formula untouched"
 
-# --- Another injection shape (semicolon + backtick) ---
 reset_formula
 MALICIOUS2='1.0.0; rm -rf /`'
 set +e
@@ -71,7 +60,6 @@ set -e
 [ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by malicious version '$MALICIOUS2'"
 echo "PASS: malicious version (shell metacharacters) rejected with exit 2, formula untouched"
 
-# --- Edge cases: empty string, trailing newline, "v" prefix left on ---
 for bad in "" $'0.5.0\n' "v0.5.0"; do
   reset_formula
   set +e
@@ -83,7 +71,6 @@ for bad in "" $'0.5.0\n' "v0.5.0"; do
 done
 echo "PASS: empty string, trailing newline, and unstripped 'v' prefix all rejected"
 
-# --- Well-formed versions must still work ---
 reset_formula
 run_script "0.5.0" >/dev/null 2>&1
 grep -q 'version "0.5.0"' "$FORMULA" || fail "valid version '0.5.0' was not embedded in the formula"
@@ -94,7 +81,6 @@ run_script "0.5.0-rc.1" >/dev/null 2>&1
 grep -q 'version "0.5.0-rc.1"' "$FORMULA" || fail "valid pre-release version '0.5.0-rc.1' was not embedded in the formula"
 echo "PASS: valid pre-release version '0.5.0-rc.1' accepted and embedded"
 
-# --- A tarball missing from checksums.txt must stop the run (exit 1), formula untouched ---
 reset_formula
 cp "$ASSETS_DIR/checksums.txt" "$WORKDIR/checksums.full"
 grep -v 'aarch64-unknown-linux-gnu' "$WORKDIR/checksums.full" > "$ASSETS_DIR/checksums.txt"

@@ -1,11 +1,8 @@
 name: Update flake.lock
 
-# Renewal mechanism for the committed flake.lock pin: without this, the lock
-# would silently rot while README's `nix run github:tsukasaI/fini` keeps
-# resolving it.
 on:
   schedule:
-    - cron: "0 3 1 * *" # monthly, 1st at 03:00 UTC
+    - cron: "0 3 1 * *"
   workflow_dispatch:
 
 permissions:
@@ -15,8 +12,8 @@ jobs:
   update:
     runs-on: ubuntu-latest
     permissions:
-      contents: write       # push the lockfile-update branch
-      pull-requests: write  # open the update PR
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

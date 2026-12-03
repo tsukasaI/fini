@@ -28,22 +28,16 @@ struct SecretPattern {
 
 const PRIVATE_KEY_HINT: &str = "private key";
 
-/// The BEGIN line of a private key of any type: PKCS#8 (no label), `RSA`,
-/// `EC`, `DSA`, `OPENSSH`, `ENCRYPTED`, and the `PGP ... BLOCK` form.
 static PRIVATE_KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----BEGIN\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----").unwrap()
 });
 
-/// The END line of any private key, whatever its type label.
 static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----END\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----").unwrap()
 });
 
-/// Whether a private key block is open after `text`, given whether one was
-/// open before it; `None` when the line has no marker and none was open.
-/// The last marker on the line decides: a key on one line (BEGIN ... END,
-/// as in a JSON string) leaves no block open, while `END ... BEGIN` (two
-/// key files joined without a newline) opens the next.
+/// The last marker on the line decides: BEGIN ... END on one line (a JSON string) leaves no
+/// block open, END ... BEGIN (two key files joined without a newline) opens the next.
 fn private_key_open_after(text: &str, was_open: bool) -> Option<bool> {
     let last_start = |regex: &Regex| regex.find_iter(text).last().map(|m| m.start());
     match (last_start(&PRIVATE_KEY_BEGIN), last_start(&PRIVATE_KEY_END)) {
@@ -61,8 +55,6 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             hint: PRIVATE_KEY_HINT,
         },
         SecretPattern {
-            // The key id on its own, with or without an `access_key_id =`
-            // label: the prefix plus 16 characters is specific enough.
             regex: Regex::new(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b").unwrap(),
             hint: "AWS access key",
         },
@@ -74,8 +66,6 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             hint: "AWS secret key",
         },
         SecretPattern {
-            // `["']?` after the key name covers a quoted key (JSON, a
-            // Python dict); `=` in the value covers base64 padding.
             regex: Regex::new(
                 r#"(?i)(?<key>password|passwd|secret[_-]?key|api[_-]?key|auth[_-]?token|access[_-]?token)["']?\s*[=:]\s*["'](?<value>[a-zA-Z0-9_\-/+@#$%^&*!~.=]{8,})["']"#,
             )
@@ -83,14 +73,10 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             hint: "hardcoded secret",
         },
         SecretPattern {
-            // An unquoted value, only in the dotenv/shell shape: an
-            // upper-case name, `=` with no spaces around it, and a value that
-            // does not start like a placeholder or an expression. Anything
-            // looser (`password = user_input`, `password: string`) would
-            // flag ordinary code and schemas. The key word must end the name:
-            // `PASSWORD_RESET_URL` and `API_KEY_FILE` hold URLs and paths.
-            // `R`: diffs mask the raw
-            // original, where a lone `\r` is not a line break for plain `m`.
+            // Only the dotenv/shell shape: looser (password = user_input, password: string)
+            // flags ordinary code and schemas. The key word must end the name:
+            // PASSWORD_RESET_URL, API_KEY_FILE hold URLs and paths. R: diffs mask the raw
+            // original, where a lone \r is not a line break for plain m.
             regex: Regex::new(
                 r#"(?mR)^\s*(export\s+)?[A-Z0-9_]*(?<key>PASSWORD|PASSWD|SECRET_KEY|API_KEY|AUTH_TOKEN|ACCESS_TOKEN)=(?<value>[^\s"'$<{(\[][^\s]{7,})\s*$"#,
             )
@@ -102,8 +88,6 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             hint: "bearer token",
         },
         SecretPattern {
-            // Classic tokens (`ghp_` personal, `gho_` OAuth, `ghu_`/`ghs_`
-            // app, `ghr_` refresh) and fine-grained `github_pat_` tokens.
             regex: Regex::new(r"gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[a-zA-Z0-9_]{22,}").unwrap(),
             hint: "GitHub token",
         },
@@ -130,7 +114,6 @@ const SECRET_SKIP_PATTERNS: &[&str] = &[
     "{{",
 ];
 
-/// Case-insensitive ASCII marker search without allocating an uppercase copy.
 fn is_valid_marker(line: &str, marker: &str) -> bool {
     let bytes = line.as_bytes();
     let m = marker.as_bytes();
@@ -156,11 +139,6 @@ fn is_valid_marker(line: &str, marker: &str) -> bool {
     })
 }
 
-/// Detects TODO and FIXME markers in a single pass over `content`'s lines
-/// (each line is checked for both markers instead of scanning the file twice).
-/// Returns the two problem kinds in separate vecs, each in line order, so
-/// callers that gate TODO/FIXME detection independently can extend their
-/// combined problem list with either or both without reordering results.
 pub(super) fn detect_todo_and_fixme_comments(
     content: &str,
     line_map: &[usize],
@@ -197,11 +175,7 @@ pub(super) fn detect_todo_and_fixme_comments(
     (todos, fixmes)
 }
 
-/// Substring search requiring a left word boundary at the match start (the preceding
-/// byte, if any, must not be ASCII alphanumeric or `_`). Unlike `is_valid_marker`,
-/// which checks the boundary *after* a marker, call-like patterns such as
-/// `println!(` need the boundary checked *before* them, so a match inside
-/// `eprintln!(` (offset 1) doesn't count.
+/// Left word boundary: a match inside eprintln!( must not count as println!(.
 fn contains_word_boundary(line: &str, pattern: &str) -> bool {
     let bytes = line.as_bytes();
     let p = pattern.as_bytes();
@@ -228,7 +202,6 @@ pub(super) fn detect_debug_code(
         .lines()
         .enumerate()
         .filter_map(|(line_idx, line)| {
-            // Raw or stripped, for the same reason as the marker scan above.
             let stripped = strip_mask_ignorable(line);
             DEBUG_PATTERNS
                 .iter()
@@ -247,11 +220,8 @@ pub(super) fn detect_debug_code(
         .collect()
 }
 
-/// A skip pattern only excuses a match when it occurs within the matched text
-/// itself — e.g. `api_key = "process.env.API_KEY"`, a placeholder — not when
-/// it sits outside the match, such as an unrelated trailing comment
-/// (`password = "hunter2hunter2"  # ${`). Checking the whole line let a skip
-/// marker anywhere on the line defeat detection entirely (issue #77).
+/// Judged on the matched text, not the line: a skip marker anywhere on the line
+/// (password = "hunter2hunter2"  # ${) would otherwise defeat detection (#77).
 fn skip_pattern_within_match(matched: &str) -> bool {
     SECRET_SKIP_PATTERNS.iter().any(|p| matched.contains(p))
 }
@@ -265,9 +235,8 @@ const PLACEHOLDER_WORDS: &[&str] = &[
     "replace",
 ];
 
-/// Whether a match is a placeholder, not a credential. Only the key=value
-/// patterns have `key` and `value` groups, so token-shaped patterns (the
-/// documented `AKIAIOSFODNN7EXAMPLE`) are never excused by it.
+/// Token-shaped patterns have no key/value groups and are never excused (the documented
+/// AKIAIOSFODNN7EXAMPLE must still be reported).
 fn is_placeholder_value(caps: &regex::Captures<'_>) -> bool {
     let (Some(key), Some(value)) = (caps.name("key"), caps.name("value")) else {
         return false;
@@ -301,9 +270,8 @@ pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<P
                 Cow::Borrowed(_) => None,
             };
             patterns.iter().find_map(|pattern| {
-                // find_iter (not find): a skipped placeholder match must not
-                // short-circuit past a later, unrelated real secret matching
-                // the same pattern on the same line.
+                // captures_iter (not captures): a skipped placeholder match must not hide a
+                // later real secret matching the same pattern on the same line.
                 let reportable = |text: &str| {
                     pattern.regex.captures_iter(text).any(|caps| {
                         !skip_pattern_within_match(&caps[0]) && !is_placeholder_value(&caps)
@@ -318,15 +286,12 @@ pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<P
         .collect()
 }
 
-/// The explicit embedding, override and isolate controls ("Trojan Source"),
-/// which can make a line display in a different order than it is stored.
-/// Not the marks LRM/RLM/ALM (U+200E, U+200F, U+061C): they only place
-/// neutral punctuation and are part of ordinary right-to-left text.
+/// Not the marks LRM/RLM/ALM (U+200E, U+200F, U+061C): they only place neutral punctuation and
+/// appear in ordinary right-to-left text.
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// One problem per line holding a bidi control, wherever it sits on the line.
 pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Problem> {
     content
         .lines()
@@ -339,15 +304,9 @@ pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Pro
         .collect()
 }
 
-/// Default_Ignorable_Code_Point members plus control characters (C0 except
-/// `\t\n\r`, DEL, C1, U+2028/U+2029) that render as nothing or as blank, so
-/// they can split a secret, a TODO/FIXME marker or a debug pattern
-/// invisibly. A superset of `fix::ZERO_WIDTH_CHARS`
-/// (enforced by a test). Stripping can switch a match off (U+000B/000C/0085/
-/// 2028/2029 are regex `\s`, which `bearer\s+` needs), so callers match the
-/// raw line as well as the stripped one: stripping can only add matches. Not
-/// `char::is_control()`: that would also strip `\t`, merging tokens a tab
-/// separates.
+/// Superset of fix::ZERO_WIDTH_CHARS (enforced by a test). Stripping can switch a match off
+/// (U+000B/000C/0085/2028/2029 are regex \s, which bearer\s+ needs), so callers match the raw
+/// line as well. Not char::is_control(): it would also strip \t, merging tokens a tab separates.
 fn is_mask_ignorable(c: char) -> bool {
     matches!(c,
         '\u{00}'..='\u{08}' | '\u{0B}'..='\u{0C}' | '\u{0E}'..='\u{1F}' | '\u{7F}'..='\u{9F}'
@@ -369,26 +328,12 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Replace every line matching a secret pattern with a hint-only placeholder.
-///
-/// The checker deliberately reports secrets hint-only (the matched value never
-/// enters a `Problem`); diff output must honor the same contract, including
-/// unchanged context lines, so raw values never reach CI logs (issue #44).
-///
-/// Masking ignores `SECRET_SKIP_PATTERNS` and placeholder values entirely (unlike `detect_secret_patterns`):
-/// a skip pattern only decides whether a match is *reported*, never whether a
-/// diff shows raw secret-shaped text — an unrelated trailing comment (or any
-/// other skip-pattern occurrence) must not un-mask a real secret (issue #77).
-///
-/// Invisible characters are stripped before the match decision (a BOM at
-/// position 0 included), regardless of `--keep-zero-width`, so they cannot
-/// split a secret and leak the raw line (issue #156). The raw line is matched
-/// as well, since stripping can switch a match off (see `is_mask_ignorable`).
-///
-/// A private key is masked as a block, from its BEGIN line through the next
-/// END line: only the BEGIN line matches a pattern, and the base64 body
-/// under it is the actual secret (issue #266). With no END line the block
-/// runs to the end of the content, which over-masks rather than leaks.
+/// Ignores SECRET_SKIP_PATTERNS and placeholder values: they only decide whether a match is
+/// reported, never whether a diff shows raw secret-shaped text (#77). Invisible characters are
+/// stripped regardless of --keep-zero-width, and the raw line is matched too (see
+/// is_mask_ignorable). A private key is masked as a block, BEGIN through END, since only the
+/// BEGIN line matches a pattern; with no END it runs to the end of the content (over-masks
+/// rather than leaks).
 pub(super) fn mask_secret_lines(content: &str) -> String {
     let patterns = &*SECRET_PATTERNS;
     let mut out = String::with_capacity(content.len());
@@ -442,7 +387,6 @@ pub(super) fn check_line_length(
         .lines()
         .enumerate()
         .filter_map(|(line_idx, line)| {
-            // byte length >= char count in UTF-8, so skip expensive chars().count() for short lines
             if line.len() <= max_length {
                 return None;
             }
@@ -523,10 +467,6 @@ mod tests {
         assert_eq!(fixmes.iter().map(|p| p.line).collect::<Vec<_>>(), [2]);
     }
 
-    // issue #95: a kind name in a fini:ignore(-next-line) directive's own
-    // kind-list text must never be mistaken for a real TODO/FIXME marker,
-    // but a real marker before the directive on the same line must still
-    // be detected.
     #[test]
     fn test_issue_95_directive_kind_list_not_detected_as_marker() {
         let content = "// fini:ignore-next-line todo\n";
@@ -538,8 +478,6 @@ mod tests {
         assert_eq!(todos.len(), 1);
     }
 
-    // issue #277: the fixer keeps ZWJ/ZWNJ/LRM/RLM, so a marker one of them
-    // splits, or separates from its `:`, must still be found.
     #[test]
     fn test_issue_277_marker_split_by_invisible_character() {
         for content in ["// TO\u{200D}DO: remove\n", "// TODO\u{200C}: remove\n"] {
@@ -565,9 +503,6 @@ mod tests {
         );
     }
 
-    // A directive split by an invisible character is not a directive: its
-    // text is neither cut off nor honoured, so a marker on the line is
-    // reported. Failing closed is the point; these pin it.
     #[test]
     fn test_issue_277_split_directive_does_not_hide_a_marker() {
         for content in [
@@ -596,7 +531,6 @@ mod tests {
         );
     }
 
-    // issue #279
     #[test]
     fn test_bidi_controls_are_reported_per_line() {
         let content = "plain\n/* \u{202E} } \u{2066}if (isAdmin)\u{2069} \u{2066} begin */\nplain\nx = \"\u{202B}\"\n";
@@ -620,7 +554,6 @@ mod tests {
 
     #[test]
     fn test_marks_and_neighbouring_code_points_are_not_bidi_controls() {
-        // LRM, RLM, ALM, then the code points on either side of the two ranges.
         let content = "a\u{200E}b\u{200F}c\u{061C}d\u{2029}e\u{202F}f\u{2065}g\u{206A}h\n";
         assert!(detect_bidi_controls(content, &identity_line_map(content)).is_empty());
     }
@@ -666,8 +599,6 @@ mod tests {
 
     #[test]
     fn test_debug_strict_includes_eprintln() {
-        // "eprintln!(" contains "println!(" as a substring, but not at a word
-        // boundary (preceded by 'e'), so non-strict mode must not flag it.
         let content = "eprintln!(\"fail\");\n";
         assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
         assert_eq!(
@@ -702,12 +633,8 @@ mod tests {
         assert_eq!(problems.len(), 1);
     }
 
-    // Quoted so each input matches the "hardcoded secret" regex; only a skip
-    // pattern inside the match suppresses it. `std::env` can't appear in a
-    // match (no SECRET_PATTERNS match can contain `::`, `<`, `{` or `[`), nor
-    // can the placeholder markers (`<your-`, `${`, `{{`, `ENV[`); those
-    // entries are unreachable, so `test_placeholder_value_not_detected` pins
-    // that no regex matches such placeholders, plus the end-to-end result.
+    // Quoted so each input matches the "hardcoded secret" regex; only a skip pattern inside the
+    // match suppresses it.
     #[test]
     fn test_secret_skip_env_var_reference() {
         for content in [
@@ -721,15 +648,12 @@ mod tests {
         }
     }
 
-    // A quoted value that itself matches a skip pattern is skipped from detection.
     #[test]
     fn test_secret_skip_quoted_env_reference() {
         let content = "api_key = \"process.env.API_KEY\"\n";
         assert!(detect_secret_patterns(content, &identity_line_map(content)).is_empty());
     }
 
-    // Placeholder values never match the secret regexes (asserted directly,
-    // then end-to-end), so the skip entries for them stay unreachable.
     #[test]
     fn test_placeholder_value_not_detected() {
         for content in [
@@ -749,8 +673,6 @@ mod tests {
         }
     }
 
-    // issue #229: U+2028 is regex `\s` yet stripped as mask-ignorable, so the
-    // bearer pattern only matches the raw line.
     #[test]
     fn test_bearer_with_line_separator_masked_and_detected() {
         let content = "Authorization: Bearer\u{2028}abcdefghijklmnopqrstuvwx\n";
@@ -766,9 +688,6 @@ mod tests {
         );
     }
 
-    // issue #77: a skipped placeholder occurrence must not shadow a later,
-    // unrelated real secret matching the same pattern on the same line.
-    // Target mutation: `.find_iter` -> `.find` in detect_secret_patterns.
     #[test]
     fn test_secret_skipped_match_does_not_shadow_later_secret() {
         let content = "api_key = \"process.env.API_KEY\", password = \"hunter2hunter2\"\n";
@@ -780,8 +699,6 @@ mod tests {
         ));
     }
 
-    // issue #77: a skip pattern trailing a real secret as an unrelated
-    // comment must not bypass detection or diff masking.
     #[test]
     fn test_secret_trailing_comment_does_not_bypass_detection() {
         let content = "password = \"hunter2hunter2\"  # ${\n";
@@ -832,8 +749,6 @@ mod tests {
 
     #[test]
     fn test_line_length_multibyte_shortcut() {
-        // 6 multibyte chars = 6 char count but 18 byte length
-        // byte length > limit but char count <= limit should pass
         let line = "ああああああ\n";
         assert!(check_line_length(line, 6, &identity_line_map(line)).is_empty());
         assert_eq!(
@@ -895,9 +810,6 @@ mod tests {
         assert_eq!(mask_secret_lines(content), content);
     }
 
-    // issue #77: masking must never depend on SECRET_SKIP_PATTERNS — even a
-    // line that legitimately matches a skip pattern (and is therefore not
-    // *reported*) still gets masked if it also matches a secret regex.
     #[test]
     fn test_mask_secret_lines_masks_even_when_skip_pattern_present() {
         let content = "api_key = \"process.env.API_KEY\"\n";
@@ -907,7 +819,6 @@ mod tests {
         assert!(masked.contains("[line masked: potential hardcoded secret]"));
     }
 
-    // issue #156: a zero-width char inside the value must not hide the secret.
     #[test]
     fn test_mask_secret_lines_masks_secret_split_by_zero_width() {
         let masked = mask_secret_lines("password = \"hunter\u{200B}2hunter2\"\n");
@@ -918,7 +829,6 @@ mod tests {
 
     const MASKED_KEY_LINE: &str = "[line masked: potential private key]";
 
-    // issue #266
     #[test]
     fn test_mask_secret_lines_masks_private_key_block_through_end_line() {
         let content = "before\n\
@@ -977,7 +887,6 @@ mod tests {
 
     #[test]
     fn test_mask_secret_lines_end_and_begin_on_one_line_opens_the_next_block() {
-        // Two key files joined without a newline in between.
         let content = "-----BEGIN RSA PRIVATE KEY-----\nFAKEBODY0001\n\
             -----END RSA PRIVATE KEY----------BEGIN RSA PRIVATE KEY-----\n\
             FAKEBODY0002\n-----END RSA PRIVATE KEY-----\nafter\n";
@@ -1008,7 +917,6 @@ mod tests {
             .collect()
     }
 
-    // issue #267
     #[test]
     fn test_common_secret_shapes_are_detected() {
         for (line, hint) in [
@@ -1103,7 +1011,6 @@ mod tests {
         assert!(masked.ends_with("]\nafter\n"), "{masked:?}");
     }
 
-    // A marker glued to a word is part of that word, in any alphabet.
     #[test]
     fn test_marker_requires_left_word_boundary() {
         for content in [
@@ -1146,7 +1053,6 @@ mod tests {
         }
     }
 
-    // issue #213: control characters render as nothing in a terminal too.
     #[test]
     fn test_secret_split_by_control_chars_is_masked_and_detected() {
         for c in [
@@ -1203,8 +1109,6 @@ mod tests {
         assert!(!is_valid_marker("TODOLIST", "TODO"));
     }
 
-    // issue #75: an earlier invalid substring match (e.g. "TODOLIST") must not
-    // stop the scan before a later, valid marker on the same line.
     #[test]
     fn test_issue_75() {
         assert!(is_valid_marker("TODOLIST TODO: fix", "TODO"));

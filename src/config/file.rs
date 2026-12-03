@@ -1,5 +1,3 @@
-//! Config file discovery and loading
-
 use std::fmt;
 use std::fs;
 use std::io;
@@ -43,14 +41,8 @@ impl From<toml::de::Error> for ConfigError {
     }
 }
 
-/// Search upward from `start_dir` for a file with the given name.
-///
-/// If `stop_at_git_root` is true, the search only happens at all when
-/// `start_dir` is inside a git repository (has a `.git` ancestor) - outside
-/// one, only `start_dir` itself is checked, never anything above it (issue
-/// #86). Inside a repo, the walk stops at the directory containing `.git`
-/// (inclusive).
-/// Returns `None` if the file is not found.
+/// With `stop_at_git_root`, outside a git repo only `start_dir` itself is checked: nothing would
+/// bound the upward walk (issue #86).
 pub fn find_file_upward(
     start_dir: &Path,
     filename: &str,
@@ -74,25 +66,13 @@ pub fn find_file_upward(
     None
 }
 
-// Any existing `.git` entry counts (`Path::exists`, symlinks followed): a
-// directory (even an empty one) or the file a worktree/submodule uses. The
-// walk above stops at the same marker, so this must agree with it.
-//
-// Deliberately not unified with walker::has_real_git_repo, which answers a
-// different question (should a git failure warn?): it canonicalizes `root` and
-// requires `.git/HEAD` (or a `.git` file), so an empty `.git` directory
-// doesn't count there (e.g. a test fixture's empty `.git`), whereas config
-// discovery must stop at it.
+// Must agree with the walk above, which stops at any existing `.git` entry (a directory, even
+// empty, or a worktree/submodule file). Not walker::has_real_git_repo: that requires `.git/HEAD`
+// or a `.git` file, so an empty `.git` directory, where discovery must stop, would not count.
 fn has_git_marker(start_dir: &Path) -> bool {
     start_dir.ancestors().any(|dir| dir.join(".git").exists())
 }
 
-/// Find fini.toml by searching upward from the given directory.
-///
-/// Stops at the first `fini.toml` found, or at the git repository root
-/// (directory containing `.git`), whichever comes first.
-///
-/// Returns `None` if no config file is found.
 pub fn find_config_file(start_dir: &Path) -> Option<PathBuf> {
     find_file_upward(start_dir, "fini.toml", true)
 }
@@ -136,8 +116,6 @@ mod tests {
     #[test]
     fn test_find_config_stops_at_git_root() {
         let above_repo = TempDir::new().unwrap();
-        // The file the walk must not reach: without the stop it would be
-        // found two levels up.
         fs::write(above_repo.path().join("fini.toml"), "[normalize]\n").unwrap();
         let repo = above_repo.path().join("repo");
         fs::create_dir_all(repo.join(".git")).unwrap();
@@ -151,9 +129,6 @@ mod tests {
         );
     }
 
-    // issue #86: outside a git repo, discovery must not walk upward at all
-    // (past `start_dir` itself), so it can never pick up an unrelated
-    // ancestor's fini.toml just because nothing stopped the walk.
     #[test]
     fn test_issue_86() {
         let grandparent = TempDir::new().unwrap();
@@ -269,7 +244,6 @@ fix_code_blocks = true
     fn test_load_config_rejects_unknown_normalize_key() {
         let dir = TempDir::new().unwrap();
         let config_path = dir.path().join("fini.toml");
-        // Typo'd key must be rejected, not silently ignored.
         fs::write(&config_path, "[normalize]\nmax_blank_line = 2\n").unwrap();
 
         let result = load_config(&config_path);

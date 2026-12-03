@@ -5,20 +5,13 @@ use super::{is_fix_kind_id, ProblemKind};
 const DIRECTIVE: &str = "fini:ignore";
 const NEXT_LINE_DIRECTIVE: &str = "fini:ignore-next-line";
 
-/// Byte offset of a fini:ignore(-next-line) directive marker in `line`, if
-/// any - the one place that knows what counts as "directive text" on a
-/// line, shared by directive parsing and by detectors that must not scan
-/// past it (issue #95).
 pub(super) fn directive_start(line: &str) -> Option<usize> {
     line.find(DIRECTIVE)
 }
 
-/// Tracks which lines have ignore directives and what kinds they suppress.
-/// `None` = ignore all kinds, `Some(set)` = ignore only listed kinds.
+/// None = ignore all kinds.
 pub(super) struct IgnoreMap {
     ignores: HashMap<usize, Option<HashSet<String>>>,
-    /// Some directive named only fix-type kinds, which can never suppress
-    /// anything (see `is_ignored`).
     fix_kinds_only_directive: bool,
 }
 
@@ -45,23 +38,19 @@ impl IgnoreMap {
     }
 
     fn insert(&mut self, line: usize, kinds: Option<HashSet<String>>) {
-        // Vacant starts from an empty kind set, so the merge below yields exactly `kinds`
+        // Not None for a vacant slot: None is ignore-all.
         let slot = self
             .ignores
             .entry(line)
             .or_insert_with(|| Some(HashSet::new()));
         match (slot, kinds) {
             (Some(existing), Some(new)) => existing.extend(new),
-            (slot, None) => *slot = None, // ignore-all absorbs any kind list
-            (None, Some(_)) => {}         // already ignore-all
+            (slot, None) => *slot = None,
+            (None, Some(_)) => {}
         }
     }
 }
 
-/// `line_map[i]` gives the original file line number for line `i` (0-indexed)
-/// of `content`, mirroring the same map threaded through the fix pipeline —
-/// `Problem.line` is remapped to original line numbers by the time this runs,
-/// so directives must key on original line numbers too (issue #76).
 pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> IgnoreMap {
     let mut map = IgnoreMap {
         ignores: HashMap::new(),
@@ -108,18 +97,12 @@ pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> Igno
     map
 }
 
-/// What may close the comment a directive sits in.
 const COMMENT_TERMINATORS: [&str; 5] = ["*/", "-->", "#}", "*)", "%>"];
 
-/// The kinds a directive names, or `None` for "all kinds".
-///
-/// The list is `name (, name)*`, and it must be followed by nothing, by a
-/// comment terminator, or by a reason introduced with `--`. Anything else
-/// after the directive is not a list fini understands, and the whole of it
-/// is returned as one unknown kind, which suppresses nothing. Not "all
-/// kinds" for unrecognized text: `fini:ignore: todo`, a mention of the
-/// directive inside a string, or a reason without `--` would then suppress
-/// every detection on the line, a secret included.
+/// Text after the list that is not nothing, a comment terminator or "-- reason" is returned as
+/// one unknown kind, which suppresses nothing. Not "all kinds": "fini:ignore: todo", a mention
+/// inside a string, or a reason without "--" would then suppress every detection on the line, a
+/// secret included.
 fn parse_kind_list(line: &str, offset: usize) -> Option<HashSet<String>> {
     let after_directive = line[offset..].trim();
     let mut kinds = HashSet::new();
@@ -247,7 +230,6 @@ mod tests {
         assert!(!map.is_ignored(1, &ProblemKind::FixmeComment));
     }
 
-    // issue #269: whatever closes the comment is not a kind.
     #[test]
     fn other_comment_terminators_mean_all_kinds() {
         for content in [
@@ -288,8 +270,6 @@ mod tests {
         assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
     }
 
-    // A directive is a suppression for a CI gate: text fini does not
-    // understand must never widen it to every kind.
     #[test]
     fn unrecognized_text_after_the_directive_suppresses_nothing() {
         for content in [
@@ -339,7 +319,6 @@ mod tests {
 
     #[test]
     fn unknown_first_word_still_suppresses_nothing() {
-        // A typo must not widen the directive to every kind.
         let content = "// TODO: x fini:ignore tood\n";
         let map = parse_ignore_directives(content, &identity_line_map(content));
         assert!(!map.is_ignored(1, &ProblemKind::TodoComment));
@@ -350,8 +329,6 @@ mod tests {
         let content = "// fini:ignore-next-line todo\nsome code\n";
         let map = parse_ignore_directives(content, &identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        // issue #95: the directive's own line must only suppress the kinds
-        // it actually names, not every kind.
         assert!(!map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
     }
 
@@ -366,9 +343,7 @@ mod tests {
     fn ignore_next_line_at_end_of_file() {
         let content = "// fini:ignore-next-line\n";
         let map = parse_ignore_directives(content, &identity_line_map(content));
-        // Should not panic; directive line self-suppresses
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        // Line 2 entry exists but is harmless — no problems will reference it
         assert!(map.is_ignored(2, &ProblemKind::TodoComment));
     }
 
