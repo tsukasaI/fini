@@ -402,10 +402,10 @@ files not yet reached are left unprocessed.
 ## Development
 
 ```bash
-cargo build                                  # Debug build
-cargo test                                   # Unit and integration tests
-cargo fmt --check                            # Formatting
-cargo clippy --all-targets -- -D warnings    # Lints, as CI runs them
+cargo build                                           # Debug build
+cargo test                                            # Unit and integration tests
+cargo fmt --check                                     # Formatting
+cargo clippy --all-targets --locked -- -D warnings    # Lints, as CI runs them
 ```
 
 ### Pre-commit Hooks
