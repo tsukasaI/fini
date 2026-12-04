@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 fini is a Rust CLI tool for file normalization, designed as a finishing step for AI coding agents. It standardizes formatting (line endings, trailing whitespace, EOF newlines, zero-width characters, etc.) and detects human errors (TODOs, FIXMEs, debug code, secrets).
 
-Build, test and lint commands are in README `## Development`; CI runs clippy as `cargo clippy --all-targets --locked -- -D warnings`, stricter than plain `cargo clippy`.
+Build, test and lint commands are in README `## Development`. CI's `clippy` job in `.github/workflows/ci.yaml` is the authoritative lint invocation, stricter than plain `cargo clippy`.
 
 ## Architecture
 
