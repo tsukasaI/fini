@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 fini is a Rust CLI tool for file normalization, designed as a finishing step for AI coding agents. It standardizes formatting (line endings, trailing whitespace, EOF newlines, zero-width characters, etc.) and detects human errors (TODOs, FIXMEs, debug code, secrets).
 
+Build, test and lint commands are in README `## Development`; CI runs clippy as `cargo clippy --all-targets --locked -- -D warnings`, stricter than plain `cargo clippy`.
+
 ## Architecture
 
 **Data flow**: CLI parsing (clap) → config loading (TOML + editorconfig) → config merging (CLI > TOML > defaults) → file walking (ignore crate, respects .gitignore) → parallel normalize (rayon) → sequential output/write → exit code.
@@ -65,7 +67,7 @@ When a finding matches both an inside and an outside row, the inside row wins on
 
 A PR that closes issues for a goal ends its body with `Closed: N / Filed: M`: N issues it closes, M `needs-decision` and bug issues filed from its review. The goal converges when N > M for three goals in a row.
 
-### Testing conventions
+## Testing conventions
 
 - Unit tests live inline in each module (especially extensive in `normalize/mod.rs`), except `normalize/fix.rs`, whose transformations are covered only indirectly via `normalize_content()` tests in `mod.rs`
 - Integration tests in `tests/integration.rs` test the CLI binary end-to-end using `tempfile` for isolated directories
