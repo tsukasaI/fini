@@ -5,11 +5,11 @@ use std::process::ExitCode;
 use clap::Parser;
 use fini::{
     check_editorconfig_conflicts, escape_line_breaks, escape_multiline_message, find_config_file,
-    find_editorconfig, generate_init_file, load_config, merge_exclude_patterns,
+    find_editorconfig, generate_init_file, is_regular_file, load_config, merge_exclude_patterns,
     merge_normalize_config, normalize_content, parse_editorconfig, print_check_report_to,
     read_gated, run, safe_path_display, should_use_colors, warn_suppressed_security_detections,
     CliNormalizeOptions, Colors, Config, FiniToml, OutputContext, OutputMode, SkipReason,
-    FIX_KIND_IGNORE_HINT,
+    DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 
 /// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
@@ -166,6 +166,12 @@ fn main() -> ExitCode {
             "Warning: config file disables bidirectional control detection (detect_bidi = false)"
         );
     }
+    if cli.max_file_size.is_none() && normalize.max_file_size < DEFAULT_MAX_FILE_SIZE {
+        eprintln!(
+            "Warning: config file lowers max_file_size to {} bytes; larger files are skipped unchecked",
+            normalize.max_file_size
+        );
+    }
 
     if cli.stdin {
         return handle_stdin(&cli, &normalize);
@@ -290,14 +296,27 @@ fn load_configuration(
     explicit_path: &Option<PathBuf>,
     quiet: bool,
 ) -> Result<Option<FiniToml>, String> {
-    let config_path = explicit_path.clone().or_else(|| {
-        std::env::current_dir()
-            .ok()
-            .and_then(|d| find_config_file(&d))
-    });
-
-    let Some(p) = config_path else {
-        return Ok(None);
+    let p = match explicit_path {
+        Some(explicit) => explicit.clone(),
+        None => {
+            let Some(found) = std::env::current_dir()
+                .ok()
+                .and_then(|d| find_config_file(&d))
+            else {
+                return Ok(None);
+            };
+            // Not for --config, which the user chose: a discovered path comes from the scanned
+            // repository, and its symlink can point at any file outside the tree. Warned even
+            // under --quiet, like the config warnings in main().
+            if !is_regular_file(&found) {
+                eprintln!(
+                    "Warning: ignoring {}: not a regular file (a symlink?); pass it with --config to use it",
+                    safe_path_display(&found)
+                );
+                return Ok(None);
+            }
+            found
+        }
     };
 
     match load_config(&p) {

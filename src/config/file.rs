@@ -77,6 +77,11 @@ pub fn find_config_file(start_dir: &Path) -> Option<PathBuf> {
     find_file_upward(start_dir, "fini.toml", true)
 }
 
+/// False for a symlink, whatever it points to.
+pub fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 pub fn load_config(path: &Path) -> Result<FiniToml, ConfigError> {
     let content = fs::read_to_string(path)?;
     let config: FiniToml = toml::from_str(&content)?;
@@ -164,6 +169,24 @@ mod tests {
 
         let found = find_config_file(&child);
         assert_eq!(found, Some(child_config));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_regular_file_rejects_symlinks_and_directories() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("real.toml");
+        fs::write(&target, "[normalize]\n").unwrap();
+        let link = dir.path().join("fini.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(is_regular_file(&target));
+        assert!(
+            !is_regular_file(&link),
+            "a symlink to a regular file is still a symlink"
+        );
+        assert!(!is_regular_file(dir.path()));
+        assert!(!is_regular_file(&dir.path().join("missing")));
     }
 
     #[test]

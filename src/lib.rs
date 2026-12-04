@@ -10,11 +10,13 @@ mod walker;
 pub use colors::{should_use_colors, Colors};
 pub use config::{
     check_editorconfig_conflicts, find_config_file, find_editorconfig, generate_init_file,
-    load_config, merge_exclude_patterns, merge_normalize_config, parse_editorconfig,
-    CliNormalizeOptions, ConfigError, EditorConfigSettings, FiniToml, NormalizeSection,
+    is_regular_file, load_config, merge_exclude_patterns, merge_normalize_config,
+    parse_editorconfig, CliNormalizeOptions, ConfigError, EditorConfigSettings, FiniToml,
+    NormalizeSection,
 };
 pub use normalize::{
-    normalize_content, NormalizeConfig, NormalizeResult, Problem, ProblemKind, FIX_KIND_IGNORE_HINT,
+    normalize_content, NormalizeConfig, NormalizeResult, Problem, ProblemKind,
+    DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 pub use output::{
     escape_line_breaks, escape_multiline_message, print_check_report_to, safe_path_display,

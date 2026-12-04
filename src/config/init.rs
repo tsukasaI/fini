@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const FINI_TOML_TEMPLATE: &str = r#"# fini.toml - Configuration for fini file normalizer
@@ -81,14 +81,19 @@ pub const FINI_TOML_TEMPLATE: &str = r#"# fini.toml - Configuration for fini fil
 pub fn generate_init_file(dir: &Path) -> io::Result<PathBuf> {
     let path = dir.join("fini.toml");
 
-    if path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "fini.toml already exists",
-        ));
-    }
-
-    fs::write(&path, FINI_TOML_TEMPLATE)?;
+    // Not exists() then fs::write: exists() is false for a dangling symlink, and the write would
+    // create the link's target, wherever it points.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                io::Error::new(io::ErrorKind::AlreadyExists, "fini.toml already exists")
+            }
+            _ => e,
+        })?;
+    file.write_all(FINI_TOML_TEMPLATE.as_bytes())?;
     Ok(path)
 }
 
@@ -123,6 +128,22 @@ mod tests {
         let result = generate_init_file(dir.path());
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_generate_init_file_refuses_dangling_symlink() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("elsewhere.toml");
+        std::os::unix::fs::symlink(&target, dir.path().join("fini.toml")).unwrap();
+
+        let result = generate_init_file(dir.path());
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            !target.exists(),
+            "the template must not be written through the symlink"
+        );
     }
 
     #[test]
