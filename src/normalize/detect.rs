@@ -668,7 +668,7 @@ mod tests {
             );
             assert!(
                 SECRET_PATTERNS.iter().all(|p| !p.regex.is_match(content)),
-                "placeholder now matches a secret regex; skip entries are reachable again: {content:?}"
+                "placeholder now matches a secret regex, so only the skip list hides it: {content:?}"
             );
         }
     }
