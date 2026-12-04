@@ -1,12 +1,3 @@
-//! Configuration file support for fini.
-//!
-//! This module provides:
-//! - Loading configuration from `fini.toml`
-//! - Config file discovery (search upward from current directory)
-//! - Merging CLI args, config file, and defaults
-//! - Template generation with `--init`
-//! - `.editorconfig` reading for migration assistance
-
 mod editorconfig;
 mod file;
 mod init;

@@ -6,26 +6,17 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-/// What `walk_paths` found for its arguments.
 pub struct Walked {
-    /// Files to process; a per-entry walk error stays in place.
     pub entries: Vec<io::Result<PathBuf>>,
-    /// Arguments, as typed, that an exclude pattern skipped without
-    /// walking them.
     pub excluded_arguments: Vec<PathBuf>,
 }
 
-/// Walk paths and return file paths, respecting gitignore and custom exclude patterns.
+/// Exclude patterns are matched relative to the cwd for every argument inside it; an argument
+/// outside it anchors them at itself (a file argument, at its directory).
 ///
-/// Exclude patterns use gitignore-style glob syntax (e.g., "vendor/", "*.min.js")
-/// and are matched relative to the current directory for every argument
-/// inside it; an argument outside it anchors them at itself (a file
-/// argument, at its directory).
-///
-/// Returns `Err` immediately for fatal configuration errors (e.g. an invalid exclude
-/// pattern) so callers can fail closed instead of silently walking with no excludes.
-/// Once walking starts, per-entry errors (e.g. permission-denied on a subdirectory)
-/// are returned as `Err` elements rather than aborting the whole walk.
+/// Err for a fatal configuration error (an invalid exclude pattern) so callers fail closed
+/// instead of walking with no excludes. Per-entry errors (permission denied on a subdirectory)
+/// come back as Err elements, not an aborted walk.
 pub fn walk_paths(
     paths: &[String],
     exclude_patterns: &[String],
@@ -40,9 +31,6 @@ pub fn walk_paths(
     )
 }
 
-/// `walk_paths` with the directory that anchors exclude patterns passed in.
-/// `None` (the cwd could not be resolved) anchors every pattern at the
-/// argument it is applied under.
 fn walk_paths_from(
     canonical_cwd: Option<&Path>,
     paths: &[String],
@@ -52,12 +40,7 @@ fn walk_paths_from(
     let mut all_files = vec![];
     let mut excluded_arguments = vec![];
     let mut seen_excluded = HashSet::new();
-    // Overlapping path arguments (e.g. `fini src src/a.rs`) can walk the same
-    // file more than once; dedup so it's only ever processed once (issue
-    // #81). See `dedup_key` for the key used.
     let mut seen = HashSet::new();
-    // Caches each parent directory's canonicalize() result so a directory
-    // with many files pays that syscall once, not once per file.
     let mut canon_parent_cache = HashMap::new();
 
     let user_patterns: Vec<&str> = exclude_patterns.iter().map(String::as_str).collect();
@@ -72,26 +55,10 @@ fn walk_paths_from(
     let walk_excludes = build_excludes(&walk_patterns)?;
 
     for path in paths {
-        // A root path argument that is itself a symlink to a directory is
-        // followed by WalkBuilder before any per-entry policy (hidden files,
-        // never-follow-symlink) ever runs, so its target's contents would be
-        // walked and, in fix mode, rewritten, even though that target can be
-        // entirely outside the tree the user meant to scan (issue #91). A
-        // symlink-to-*file* root is unaffected: `ignore` follows a root that
-        // resolves to a file, so it's yielded as a regular file entry and
-        // process_file's own symlink_metadata check reports it as a skipped
-        // symlink, same as any in-tree one.
-        //
-        // A trailing separator (or `/.`) makes lstat resolve through the
-        // symlink - POSIX strips it before the syscall - so `path` itself
-        // isn't a reliable probe; normalize via Components first (this
-        // collapses "link/", "link//" and "link/." to "link", while leaving
-        // a leading "./" alone). The walk and the error message below still
-        // use the as-typed `path`, so reported entries keep their original
-        // shape. Out of scope here: a root that *traverses* a symlink
-        // component ("link/sub", "link/..") rather than naming one directly
-        // - Components doesn't collapse `..`, and this check only guards
-        // the root argument itself.
+        // WalkBuilder follows a symlinked directory root before any per-entry policy, so its
+        // target (possibly outside the tree) would be walked and rewritten (#91). Probe the
+        // Components-normalized path: a trailing "/" or "/." makes lstat resolve through the
+        // link. Only a root that names the link directly is guarded; "link/sub" is not.
         let probe = Path::new(path).components().as_path();
         let is_symlinked_dir_root = fs::symlink_metadata(probe)
             .map(|m| m.is_symlink())
@@ -126,22 +93,11 @@ fn walk_paths_from(
 
         let mut builder = WalkBuilder::new(path);
         builder
-            // Hidden files (dotfiles) are where secrets land most often
-            // (.env, .github/workflows/*.yml) - --hidden opts into scanning
-            // them too (issue #101). .git/ stays excluded either way: it's
-            // not something users want scanned regardless of that flag.
-            // git_ignore/git_global/git_exclude below still apply on top of
-            // --hidden: inside a real git repo, a user's own .gitignore or
-            // global excludes (many developers' global gitignore lists
-            // ".env" itself) can still hide a file --hidden would otherwise
-            // include - --hidden widens fini's own default, not the user's
-            // explicit ignore rules.
+            // --hidden does not override git_ignore/git_global/git_exclude: a user's own or
+            // global ignore (often listing ".env") still hides a file. Deliberate (#101).
             .hidden(!include_hidden)
-            // These three only take effect inside a git repository:
-            // WalkBuilder's `require_git` defaults to true, so a directory
-            // with no `.git` ancestor (a `git archive` export, an extracted
-            // tarball) has its .gitignore files ignored entirely - deliberate
-            // (issue #86, issue #105).
+            // Only effective inside a git repository (require_git defaults to true): a git
+            // archive export or tarball ignores its .gitignore files. Deliberate (#86, #105).
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true);
@@ -160,9 +116,8 @@ fn walk_paths_from(
         for entry in builder.build() {
             match entry {
                 Ok(entry) => {
-                    // Symlinks too, not just regular files: `process_file`
-                    // refuses each one and reports it as skipped. Dropped
-                    // here, a link inside a walked directory left no trace.
+                    // Symlinks too: process_file reports each as skipped; filtering them out
+                    // here would leave no trace.
                     let file_type = entry.file_type();
                     let is_file_or_symlink =
                         file_type.is_some_and(|ft| ft.is_file() || ft.is_symlink());
@@ -186,17 +141,8 @@ fn walk_paths_from(
             }
         }
 
-        // issue #85: a file already tracked by git stays tracked even after
-        // it's added to .gitignore (git itself ignores .gitignore for paths
-        // it already tracks) — but the walk above honors .gitignore
-        // regardless of tracked status, so such a file (and any secret in
-        // it) was silently skipped. Re-add tracked files under this path
-        // that the walk excluded *only because of .gitignore*. This replicates the
-        // primary walk's other filtering (hidden files unless --hidden,
-        // --exclude/config overrides, never following a symlink) as closely
-        // as a second, non-walking pass reasonably can; known carve-out: a
-        // `.ignore` file (as opposed to `.gitignore`) is not consulted here,
-        // so a tracked file it excludes is still rescued.
+        // Known gap: a .ignore file (as opposed to .gitignore) is not consulted, so a tracked
+        // file it excludes is still rescued.
         if root.is_dir() {
             rescue_tracked_files(
                 root,
@@ -236,19 +182,10 @@ fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
         .map_err(|e| io::Error::other(format!("failed to build exclude patterns: {e}")))
 }
 
-/// `argument` relative to `canonical_cwd`, or `None` when it is outside the
-/// cwd or can't be resolved.
-///
-/// Not a lexical `strip_prefix` on the path as typed: `/tmp/x` and
-/// `/private/tmp/x`, a symlinked checkout, and `vendor/../src` each name a
-/// place the typed text doesn't show, and matching that text let a
-/// directory above the project exclude a file (issue #273).
-///
-/// The final component stays unresolved (`dedup_key`): a symlink is matched
-/// by where the link sits, not by where it points.
-///
-/// The typed path is the fallback only when resolving leads out of the cwd
-/// (see `typed_below_cwd`).
+/// Not a lexical strip_prefix on the typed path: /tmp/x vs /private/tmp/x, a symlinked checkout
+/// and vendor/../src name places the text doesn't show, and matching the text let a directory
+/// above the project exclude a file (#273). The final component stays unresolved (dedup_key): a
+/// symlink is matched where it sits, not where it points.
 fn cwd_relative(
     argument: &Path,
     canonical_cwd: &Path,
@@ -261,7 +198,6 @@ fn cwd_relative(
         .or_else(|| typed_below_cwd(argument, canonical_cwd))
 }
 
-/// Where `argument` is, with every component but the last resolved.
 fn canonical_location(
     argument: &Path,
     canon_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
@@ -275,15 +211,10 @@ fn canonical_location(
     }
 }
 
-/// `argument` as typed, relative to the cwd, when its text alone places it
-/// below the cwd: no `..`, and either relative or starting with
-/// `canonical_cwd`.
-///
-/// For a path through a symlinked directory that leads out of the cwd
-/// (`data -> /mnt/data`, then `data/x.csv`). A walk never descends such a
-/// link, so an exclude written against the typed path (`data/`) is all that
-/// keeps the file from being rewritten. Without `..`, no directory above
-/// the cwd can take part in the match, which is what #273 was about.
+/// Fallback for a path through a symlinked directory that leads out of the cwd (data ->
+/// /mnt/data, data/x.csv): a walk never descends the link, so an exclude on the typed path
+/// (data/) is all that keeps the file from being rewritten. No `..` is allowed, so no directory
+/// above the cwd can match (#273).
 fn typed_below_cwd(argument: &Path, canonical_cwd: &Path) -> Option<PathBuf> {
     let relative = if argument.is_absolute() {
         argument.strip_prefix(canonical_cwd).ok()?
@@ -301,13 +232,8 @@ fn typed_below_cwd(argument: &Path, canonical_cwd: &Path) -> Option<PathBuf> {
     Some(below_cwd)
 }
 
-/// True if a user exclude pattern matches an existing argument.
-/// `anchored_root` is `cwd_relative`'s answer: for an argument below the
-/// cwd, the argument and each directory between it and the cwd are tested.
-///
-/// The walk can't answer this: `ignore` yields a root argument without
-/// consulting any filter, so a file passed by name (pre-commit, an editor
-/// hook) would otherwise bypass `--exclude`/config excludes (issue #264).
+/// The walk can't answer this: ignore yields a root argument without consulting any filter, so a
+/// file passed by name (pre-commit, editor hook) would bypass --exclude (#264).
 fn is_excluded_argument(
     argument: &Path,
     anchored_root: &Path,
@@ -344,21 +270,16 @@ fn is_excluded_argument(
     false
 }
 
-/// Exclude patterns for the walk under one argument.
 #[derive(Clone)]
 struct AnchoredExcludes {
     matcher: Option<Override>,
-    /// The argument as typed; every entry found under it starts with this.
     typed_root: PathBuf,
-    /// The argument relative to the cwd, which anchors the patterns there.
-    /// Empty for an argument outside the cwd: patterns are then anchored
-    /// at the argument itself.
+    /// Empty for an argument outside the cwd: patterns then anchor at the argument itself.
     anchored_root: PathBuf,
 }
 
 impl AnchoredExcludes {
-    /// Whether a pattern matches `entry`, a path below the argument. The
-    /// argument itself is `is_excluded_argument`'s to judge.
+    /// The argument itself is is_excluded_argument's to judge.
     fn matches(&self, entry: &Path, is_dir: bool) -> bool {
         let Some(matcher) = &self.matcher else {
             return false;
@@ -375,7 +296,8 @@ impl AnchoredExcludes {
     }
 }
 
-/// Mirrors `builder.hidden(!include_hidden)`: any dotfile/dotdir component.
+/// Any component, not just the file name: the walk (builder.hidden) skips everything under a
+/// dotdir too.
 fn has_hidden_component(rel: &Path) -> bool {
     rel.components()
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
@@ -390,27 +312,19 @@ fn rescue_tracked_files(
     all_files: &mut Vec<io::Result<PathBuf>>,
 ) {
     for rel in git_tracked_files_relative(root) {
-        // `git ls-files` prints index entries verbatim; git validates a
-        // path when it's added, not when the index is read back, so a
-        // hand-crafted .git/index (a shipped tarball, not a clone) could
-        // hold an absolute path or a `..` component. root.join() on such a
-        // path would discard root entirely, so reject anything but plain
-        // components before it's ever joined.
+        // A hand-crafted .git/index (git validates paths on add, not on read) can hold an
+        // absolute path or "..": root.join() on an absolute path discards root, so reject
+        // anything but plain components first.
         if !is_plain_relative_path(&rel) {
             continue;
         }
 
-        // Hidden paths are skipped unless --hidden: a tracked-and-gitignored
-        // dotfile (.env) or file under a dotdir (.github/workflows/) is
-        // exactly the #101 case.
         if !include_hidden && has_hidden_component(&rel) {
             continue;
         }
 
         let abs = root.join(&rel);
 
-        // Cheap dedup first: most tracked files were already found by the
-        // primary walk, so skip the lstat-per-ancestor work below for those.
         let key = dedup_key(&abs, canon_parent_cache);
         if seen.contains(&key) {
             continue;
@@ -446,13 +360,8 @@ fn rescue_tracked_files(
     }
 }
 
-/// Inherited git env vars that would redirect `git ls-files` away from the
-/// repo at `root` (repo, work tree, index, or object store); the single list
-/// shared by production and the test helper.
-///
-/// `GIT_CEILING_DIRECTORIES` is deliberately absent: it only bounds upward
-/// repo discovery (an explicit boundary the user chose) and never redirects
-/// git to a different repo, so stripping it would widen discovery.
+/// GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
+/// redirects git to a different repo, so stripping it would widen discovery.
 const GIT_ENV_TO_STRIP: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -462,26 +371,14 @@ const GIT_ENV_TO_STRIP: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// Removes inherited git env vars (see `GIT_ENV_TO_STRIP`) from `cmd` so git
-/// resolves the repo from its `-C` directory instead of the caller's
-/// environment (e.g. when fini runs inside a git hook).
 fn strip_inherited_git_env(cmd: &mut Command) {
     for var in GIT_ENV_TO_STRIP {
         cmd.env_remove(var);
     }
 }
 
-/// Lists files tracked by git under `root`, as paths relative to `root`.
-/// `git ls-files` ignores .gitignore entirely for already-tracked paths, so
-/// this surfaces exactly the set the ignore-respecting walk above may have
-/// hidden for that reason. Doesn't recurse into submodules.
-///
-/// Silent no-op (empty vec) both when `root` isn't inside a git work tree
-/// (expected; nothing to rescue) and when git itself fails there (missing
-/// binary, permission, `safe.directory`) — the caller is responsible for
-/// telling those two cases apart and warning on the latter, since this is a
-/// security-relevant fallback that must fail loud, not silently disable
-/// itself (see security.md).
+/// Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
+/// because this security fallback must fail loud, not silently disable itself.
 fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
     let mut cmd = Command::new("git");
     strip_inherited_git_env(&mut cmd);
@@ -528,22 +425,12 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// True if every component of `rel` is a plain path segment — no root
-/// prefix, no `.`/`..`. `git ls-files` output isn't guaranteed to satisfy
-/// this (git validates a path on `add`, not on reading the index back), and
-/// `root.join(rel)` on a rejected path would silently discard `root`.
 fn is_plain_relative_path(rel: &Path) -> bool {
     rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Filesystem-only check for a git repo (`.git/HEAD`, or the `.git` file a
-/// worktree/submodule uses) in `root` or any ancestor — used to decide
-/// whether a git failure deserves a warning, without depending on git
-/// itself being available to answer that question.
-///
-/// Not unified with config::file::has_git_marker; see the comment there.
-/// An empty `.git` directory (e.g. a test fixture's) must not count: git
-/// itself fails there, and warning about that would be noise.
+/// Not unified with config::file::has_git_marker (see the comment there). An empty .git directory
+/// must not count: git fails there and warning would be noise.
 fn has_real_git_repo(root: &Path) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
@@ -566,20 +453,10 @@ fn bytes_to_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// Dedup key for a walked file: the canonicalized parent directory joined
-/// with the entry's own (non-canonicalized) file name, so the final path
-/// component is never resolved through a symlink. Falls back to the literal
-/// path when the parent can't be canonicalized (e.g. it vanished mid-walk) —
-/// the worst case is then a duplicate entry (pre-fix behavior), never a
-/// dropped file, so failing this way is safe.
-///
-/// `cache` memoizes each literal parent's canonicalize() result (`None` on
-/// failure) so a directory with many files pays that syscall once rather
-/// than once per file.
-///
-/// Known limitation: the file-name component is compared literally, so on a
-/// case-insensitive filesystem (default macOS/Windows) two args differing
-/// only in case (`A.rs` vs `a.rs`) that name the same file are not deduped.
+/// Not a full canonicalize(): that resolves a symlink to its target, and one of the two would be
+/// dropped as a duplicate. Falls back to the literal path when the parent can't be canonicalized:
+/// the worst case is a duplicate, never a dropped file. Known limitation: on a case-insensitive
+/// filesystem A.rs and a.rs are not deduped.
 fn dedup_key(path: &Path, cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> PathBuf {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -604,8 +481,6 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    /// The entries alone, for the tests that don't look at excluded
-    /// arguments. Shadows the glob-imported `walk_paths`.
     fn walk_paths(
         paths: &[String],
         exclude_patterns: &[String],
@@ -735,9 +610,6 @@ mod tests {
 
     #[test]
     fn test_issue_101() {
-        // --hidden (include_hidden=true) must include dotfiles like .env,
-        // where secrets land most often - the very thing hidden-by-default
-        // scanning was silently excluding from a `--check .` CI gate.
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("visible.txt"), "visible").unwrap();
         fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
@@ -758,14 +630,9 @@ mod tests {
 
     #[test]
     fn test_issue_101_git_dir_still_excluded_with_hidden() {
-        // .git/ must stay excluded even with --hidden - it's not something
-        // users want scanned, regardless of that flag.
-        //
-        // A real .git directory makes the walker's git_global(true) setting
-        // consult the machine's actual global gitignore - many developers'
-        // global gitignore excludes ".env" itself (a common convention), so
-        // that filename would make this test's outcome depend on the
-        // machine it runs on. Use an obscure name instead.
+        // Obscure filename, not .env: with a real .git dir git_global(true) reads the
+        // machine's global gitignore, which often lists .env and would make this test
+        // machine-dependent.
         let dir = TempDir::new().unwrap();
         fs::create_dir(dir.path().join(".git")).unwrap();
         fs::write(dir.path().join(".git/config"), "git config").unwrap();
@@ -789,9 +656,6 @@ mod tests {
 
     #[test]
     fn test_issue_101_git_file_still_excluded_with_hidden() {
-        // A worktree or submodule checkout has ".git" as a *file* (a
-        // "gitdir: ..." pointer), not a directory - the always-added
-        // exclude pattern must match both forms.
         let dir = TempDir::new().unwrap();
         fs::write(
             dir.path().join(".git"),
@@ -818,13 +682,8 @@ mod tests {
 
     #[test]
     fn test_issue_101_gitignore_rescue_reaches_hidden_files_with_hidden() {
-        // The issue #85 tracked-but-gitignored rescue must not silently
-        // exempt dotfiles/dotdirs from --hidden: a secret committed under
-        // .env or .github/workflows/*.yml, then added to .gitignore, is
-        // exactly the #101 scenario this rescue must not fall through on.
-        // Uses an obscure filename (not .env) - a real .git directory makes
-        // git_global(true) consult the machine's actual global gitignore,
-        // which commonly lists .env.
+        // Obscure filename, not .env: a real .git dir makes git_global(true) consult the
+        // machine's global gitignore, which commonly lists .env.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
 
@@ -904,16 +763,7 @@ mod tests {
 
     #[test]
     fn test_issue_105() {
-        // .gitignore is only honoured inside a git repository - WalkBuilder's
-        // require_git defaults to true. Outside one (no .git ancestor: a
-        // `git archive` export, an extracted tarball, a plain directory),
-        // .gitignore files are not consulted at all, and everything they'd
-        // otherwise exclude is scanned.
         let dir = TempDir::new().unwrap();
-        // Deliberately no .git directory here - but guard against TMPDIR
-        // itself living inside a git repo (see test_issue_86 in
-        // config/file.rs for the same concern), which would make .gitignore
-        // apply and fail this test with a misleading assertion message.
         assert!(
             !dir.path().ancestors().any(|a| a.join(".git").exists()),
             "TMPDIR is inside a git repo; this test cannot run here"
@@ -979,7 +829,6 @@ mod tests {
         assert!(files[0].to_string_lossy().contains("app.js"));
     }
 
-    /// Walks absolute `paths` as if fini had been started in `cwd`.
     fn walk_from(cwd: &Path, paths: &[&Path], exclude: &[&str]) -> Walked {
         let cwd = cwd.canonicalize().unwrap();
         let paths: Vec<String> = paths
@@ -1009,7 +858,6 @@ mod tests {
         let kept = dir.path().join("main.rs");
         let minified = dir.path().join("style.min.js");
         let vendored = dir.path().join("vendor/lib.js");
-        // A file, so the directory-only pattern `vendor/` must not match it.
         let file_named_like_dir = dir.path().join("sub/vendor");
         for file in [&kept, &minified, &vendored, &file_named_like_dir] {
             write_file(file);
@@ -1217,7 +1065,6 @@ mod tests {
         );
     }
 
-    // issue #274
     #[test]
     fn test_excluded_arguments_are_reported_as_typed() {
         let dir = TempDir::new().unwrap();
@@ -1314,7 +1161,6 @@ mod tests {
 
     #[test]
     fn test_overlapping_dir_and_file_args_dedup_to_one() {
-        // Regression test for issue #81.
         let dir = TempDir::new().unwrap();
         let subdir = dir.path().join("dupdir");
         fs::create_dir(&subdir).unwrap();
@@ -1340,10 +1186,8 @@ mod tests {
 
     #[test]
     fn test_dotdot_path_and_plain_path_dedup_to_one() {
-        // "dupdir" and "dupdir/../dupdir" name the same directory but aren't
-        // `==` as `PathBuf`s (unlike an interior "/./", "/../" is not
-        // normalized away by `Path`'s component comparison), so this only
-        // passes if the dedup key actually canonicalizes.
+        // "/../", not "/./": Path equality already ignores an interior "/./", so only a
+        // canonicalizing dedup key makes this pass.
         let dir = TempDir::new().unwrap();
         let subdir = dir.path().join("dupdir");
         fs::create_dir(&subdir).unwrap();
@@ -1369,18 +1213,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_symlink_and_target_are_not_deduped_together() {
-        // A dedup key built from a full canonicalize() of the entry would
-        // resolve link.txt to target.txt and silently drop one of them. The
-        // dedup key must only canonicalize the parent directory, never the
-        // final path component, so a symlink and its target remain distinct
-        // walk results.
         let dir = TempDir::new().unwrap();
         let target = dir.path().join("target.txt");
         let link = dir.path().join("link.txt");
         fs::write(&target, "hello").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        // Link listed first, matching the order a shell glob would produce.
         let paths = vec![
             link.to_string_lossy().to_string(),
             target.to_string_lossy().to_string(),
@@ -1401,12 +1239,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_issue_91() {
-        // A root path argument that is itself a symlink to a directory must
-        // not be followed: WalkBuilder dereferences the root's own type
-        // directly (unlike a nested symlink, which the walk never descends),
-        // so an unguarded symlink root would have its target's files walked
-        // and, in fix mode, rewritten - even though that target can be
-        // entirely outside the tree the user meant to scan.
         let outside = TempDir::new().unwrap();
         fs::write(outside.path().join("secret.txt"), "hello").unwrap();
 
@@ -1428,10 +1260,6 @@ mod tests {
             "the refusal should say why: {results:?}"
         );
 
-        // A trailing separator (or "/.") makes lstat resolve through the
-        // symlink instead of reporting it - the fix must probe a normalized
-        // path, not the literal argument string, or this form bypasses the
-        // refusal entirely.
         for suffix in ["/", "//", "/."] {
             let path_with_suffix = format!("{}{suffix}", link.to_string_lossy());
             let paths = vec![path_with_suffix.clone()];
@@ -1465,7 +1293,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_per_entry_walk_error_does_not_abort_walk() {
-        // Regression test for issue #32.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new().unwrap();
@@ -1496,7 +1323,6 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let entries: Vec<_> = walk_paths(&paths, &[], false).unwrap();
 
-        // Restore permissions so TempDir cleanup can remove the directory.
         perms.set_mode(0o755);
         fs::set_permissions(&blocked_dir, perms).unwrap();
 
@@ -1515,11 +1341,6 @@ mod tests {
 
     #[test]
     fn test_issue_85() {
-        // A file that's already tracked by git stays tracked even after
-        // .gitignore is updated to match it (git only consults .gitignore
-        // for previously-untracked paths) — so the walk must still surface
-        // it, not silently drop it (and any secret it contains) from
-        // scanning.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
 
@@ -1527,7 +1348,6 @@ mod tests {
         fs::write(&tracked, "SECRET=hunter2\n").unwrap();
         git_in(dir.path(), ["add", "-f", "tracked.env"]);
 
-        // Now ignore it — git keeps tracking it regardless.
         fs::write(dir.path().join(".gitignore"), "tracked.env\n").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
@@ -1545,8 +1365,6 @@ mod tests {
 
     #[test]
     fn test_issue_85_untracked_gitignored_file_still_excluded() {
-        // A file that was never tracked and matches .gitignore must remain
-        // excluded — the fix only rescues already-tracked files.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
         fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
@@ -1566,9 +1384,6 @@ mod tests {
 
     #[test]
     fn test_issue_85_explicit_exclude_still_wins_over_tracked_file() {
-        // Explicit --exclude/config excludes are a deliberate opt-out, unlike
-        // an incidental .gitignore match, so they must still suppress an
-        // already-tracked file.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
         let tracked = dir.path().join("tracked.env");
@@ -1589,9 +1404,6 @@ mod tests {
 
     #[test]
     fn test_issue_85_directory_exclude_still_wins_over_tracked_file() {
-        // A directory-form exclude ("vendor/") must still prune every
-        // tracked file under that directory, not just a tracked file whose
-        // own path happens to match the pattern.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
         fs::create_dir(dir.path().join("vendor")).unwrap();
@@ -1618,9 +1430,6 @@ mod tests {
 
     #[test]
     fn test_issue_85_hidden_tracked_file_stays_excluded() {
-        // The walk hides dotfiles by default (README: "Hidden files (.foo)"
-        // are skipped) — the gitignore rescue must not override that
-        // unrelated rule.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
         let tracked = dir.path().join(".env");
@@ -1647,9 +1456,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_issue_85_tracked_symlink_not_followed() {
-        // The primary walk never follows symlinks (issue #35), so the
-        // gitignore rescue must use symlink_metadata, not metadata, or it
-        // would stat through a tracked symlink to content outside the tree.
         let dir = TempDir::new().unwrap();
         git_init(dir.path());
         let target = dir.path().join("outside_target.txt");
@@ -1675,10 +1481,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_issue_85_symlinked_intermediate_dir_not_descended_into() {
-        // A tracked file's *parent* directory being a symlink is the same
-        // "never follow a symlink" boundary as a symlinked leaf file, and
-        // must be checked for every ancestor between the file and the walk
-        // root, not just the leaf.
         let outer = TempDir::new().unwrap();
         let outside_target = outer.path().join("outside_target");
         fs::create_dir(&outside_target).unwrap();
@@ -1715,12 +1517,6 @@ mod tests {
 
     #[test]
     fn test_issue_85_rejects_absolute_or_dotdot_tracked_paths() {
-        // `git ls-files` prints whatever's in the index verbatim, and git
-        // only validates a path when it's added, not when the index is read
-        // back — a hand-crafted .git/index (a shipped tarball, not a real
-        // clone) could contain an absolute path or a `..` component.
-        // root.join() on such a path would discard root entirely, letting
-        // the rescue write outside the walked tree.
         assert!(is_plain_relative_path(Path::new("src/main.rs")));
         assert!(!is_plain_relative_path(Path::new("/etc/passwd")));
         assert!(!is_plain_relative_path(Path::new("../outside.txt")));

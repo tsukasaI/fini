@@ -5,25 +5,17 @@ use std::sync::OnceLock;
 use tempfile::TempDir;
 
 fn fini_cmd() -> Command {
-    // Not the inherited cwd: cargo runs tests from the package root, which is a git
-    // repo, so a developer's fini.toml there would leak into every test via the
-    // upward config search. An empty dir outside any repo has nothing to find.
+    // Not the inherited cwd: cargo runs tests from the package root, a git repo, so a
+    // developer's fini.toml there would leak into every test via the upward config search.
     //
-    // The shared default cwd is writable, so a test running a mutating mode (e.g.
-    // `--init`) without its own `.current_dir(...)` would write into it and leak into
-    // every other test. Such tests must always set `.current_dir` to their own dir.
-    //
-    // A static is never dropped, so this dir is left behind after the run; the
-    // `fini-it-cwd-` prefix makes those leftovers easy to recognize and sweep.
+    // The shared cwd is writable: a test running a mutating mode (e.g. --init) must set its own
+    // .current_dir(...).
     static HERMETIC_CWD: OnceLock<TempDir> = OnceLock::new();
     let cwd = HERMETIC_CWD.get_or_init(|| {
         let dir = tempfile::Builder::new()
             .prefix("fini-it-cwd-")
             .tempdir()
             .unwrap();
-        // Hermeticity silently fails if TMPDIR sits inside a git repo (fini.toml is
-        // searched upward to the git root) or under a directory with an .editorconfig
-        // (searched upward to `/`). Fail loudly instead, as the unit tests do.
         // Walk the canonical ancestors too: a TMPDIR symlinked into a repo, or macOS
         // `/var -> /private/var`, hides the real parents from the lexical walk.
         let real = dir.path().canonicalize().unwrap_or_else(|e| {
@@ -61,10 +53,6 @@ fn fini_cmd() -> Command {
     cmd
 }
 
-// ===========================================
-// Phase 3: CLI Integration Tests
-// ===========================================
-
 #[test]
 fn test_version_output_shape_is_stable() {
     let output = fini_cmd().arg("--version").output().unwrap();
@@ -87,7 +75,7 @@ fn test_version_output_shape_is_stable() {
 fn test_check_mode_no_modification() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    fs::write(&file, "hello").unwrap(); // Missing EOF newline
+    fs::write(&file, "hello").unwrap();
 
     let output = fini_cmd()
         .arg("--check")
@@ -95,10 +83,8 @@ fn test_check_mode_no_modification() {
         .output()
         .unwrap();
 
-    // File should not be modified
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
 
-    // Should exit with 1 (problems found)
     assert!(!output.status.success());
 }
 
@@ -106,7 +92,7 @@ fn test_check_mode_no_modification() {
 fn test_check_mode_exit_code_0_when_no_problems() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    fs::write(&file, "hello\n").unwrap(); // Already normalized
+    fs::write(&file, "hello\n").unwrap();
 
     let output = fini_cmd()
         .arg("--check")
@@ -114,7 +100,6 @@ fn test_check_mode_exit_code_0_when_no_problems() {
         .output()
         .unwrap();
 
-    // Should exit with 0 (no problems)
     assert!(output.status.success());
 }
 
@@ -132,7 +117,6 @@ fn test_quiet_mode_output() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    // Should only output the filename
     assert!(stdout.contains("test.txt"));
     assert!(!stdout.contains("Fixed:"));
 }
@@ -145,10 +129,8 @@ fn test_normal_mode_fixes_files() {
 
     let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
 
-    // File should be fixed
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 
-    // Should succeed
     assert!(output.status.success());
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -169,7 +151,6 @@ fn test_diff_mode_shows_changes() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    // Should show diff format
     assert!(stdout.contains("---"));
     assert!(stdout.contains("+++"));
 }
@@ -182,10 +163,8 @@ fn test_skip_binary_files() {
 
     let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
 
-    // Binary file should not be modified
     assert_eq!(fs::read(&file).unwrap(), b"hello\x00world");
 
-    // Should succeed (no files to fix is not an error)
     assert!(output.status.success());
 }
 
@@ -246,22 +225,14 @@ fn test_multiple_files() {
 
 #[test]
 fn test_many_files_preserve_order_and_identity_across_chunks() {
-    // Regression test for the chunked-processing refactor in `run()`: files are
-    // now processed in fixed-size batches (CHUNK_SIZE in src/lib.rs) instead of
-    // all at once. Two things a batching bug could break:
-    //   1. pairing — one file's fix landing in another file (chunk-boundary mixup)
-    //   2. ordering — output no longer matches walk order across chunk boundaries
-    // Use more files than CHUNK_SIZE so the run spans multiple chunks. Passing
-    // them as explicit CLI args (rather than walking a directory) pins the input
-    // order to something this test controls and can assert against — directory
-    // walk order is filesystem-dependent and not something a test should assume.
+    // More files than CHUNK_SIZE (src/lib.rs) so the run spans several chunks. Explicit CLI
+    // args, not a directory walk: walk order is filesystem-dependent.
     let dir = TempDir::new().unwrap();
     let file_count = 600;
     let mut cmd = fini_cmd();
     cmd.arg("--quiet");
     for i in 0..file_count {
         let path = dir.path().join(format!("file{i:04}.txt"));
-        // Missing EOF newline (needs a fix) so every file is printed and written.
         fs::write(&path, format!("content-{i}")).unwrap();
         cmd.arg(&path);
     }
@@ -278,9 +249,6 @@ fn test_many_files_preserve_order_and_identity_across_chunks() {
         );
     }
 
-    // --quiet prints exactly one line (the path) per fixed file, in apply order.
-    // Extract each file's index from its printed path and confirm the sequence
-    // is exactly 0..file_count — not just "no crash", but "order preserved".
     let stdout = String::from_utf8_lossy(&output.stdout);
     let indices: Vec<usize> = stdout
         .lines()
@@ -322,10 +290,6 @@ fn test_directory_recursive() {
     );
 }
 
-// ===========================================
-// Phase 2: Configuration File Tests
-// ===========================================
-
 #[test]
 fn test_init_creates_config_file() {
     let dir = TempDir::new().unwrap();
@@ -362,7 +326,6 @@ fn test_init_fails_if_config_exists() {
         .output()
         .unwrap();
 
-    // issue #84: --init failure is a runtime error (exit 2), not exit 1.
     assert_eq!(output.status.code(), Some(2));
 }
 
@@ -370,7 +333,6 @@ fn test_init_fails_if_config_exists() {
 fn test_config_file_enables_fix_code_blocks() {
     let dir = TempDir::new().unwrap();
 
-    // Create config file with fix_code_blocks enabled
     let config_path = dir.path().join("fini.toml");
     fs::write(
         &config_path,
@@ -381,7 +343,6 @@ fix_code_blocks = true
     )
     .unwrap();
 
-    // Create file with code blocks
     let file = dir.path().join("test.txt");
     fs::write(&file, "```rust\nfn main() {}\n```\n").unwrap();
 
@@ -391,7 +352,6 @@ fix_code_blocks = true
         .output()
         .unwrap();
 
-    // Code blocks should be removed
     assert_eq!(fs::read_to_string(&file).unwrap(), "fn main() {}\n");
 }
 
@@ -440,7 +400,6 @@ fn test_cli_overrides_config_file() {
 fn test_config_file_keeps_zero_width() {
     let dir = TempDir::new().unwrap();
 
-    // Create config file with remove_zero_width = false
     let config_path = dir.path().join("fini.toml");
     fs::write(
         &config_path,
@@ -451,18 +410,15 @@ remove_zero_width = false
     )
     .unwrap();
 
-    // Create file with zero-width character
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\u{200B}world\n").unwrap();
 
-    // Run without CLI override - config should keep zero-width
     fini_cmd()
         .current_dir(dir.path())
         .arg(file.to_str().unwrap())
         .output()
         .unwrap();
 
-    // Zero-width should NOT be removed (config says false)
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\u{200B}world\n");
 }
 
@@ -470,7 +426,6 @@ remove_zero_width = false
 fn test_explicit_config_path() {
     let dir = TempDir::new().unwrap();
 
-    // Create custom config file in subdirectory
     let config_dir = dir.path().join("config");
     fs::create_dir(&config_dir).unwrap();
     let config_path = config_dir.join("custom.toml");
@@ -483,7 +438,6 @@ fix_code_blocks = true
     )
     .unwrap();
 
-    // Create file with code blocks
     let file = dir.path().join("test.txt");
     fs::write(&file, "```rust\ncode\n```\n").unwrap();
 
@@ -494,7 +448,6 @@ fix_code_blocks = true
         .output()
         .unwrap();
 
-    // Code blocks should be removed
     assert_eq!(fs::read_to_string(&file).unwrap(), "code\n");
 }
 
@@ -502,7 +455,6 @@ fix_code_blocks = true
 fn test_config_max_blank_lines() {
     let dir = TempDir::new().unwrap();
 
-    // Create config file with max_blank_lines = 1
     let config_path = dir.path().join("fini.toml");
     fs::write(
         &config_path,
@@ -513,7 +465,6 @@ max_blank_lines = 1
     )
     .unwrap();
 
-    // Create file with multiple blank lines
     let file = dir.path().join("test.txt");
     fs::write(&file, "line1\n\n\n\nline2\n").unwrap();
 
@@ -523,15 +474,11 @@ max_blank_lines = 1
         .output()
         .unwrap();
 
-    // Should limit to 1 blank line
     assert_eq!(fs::read_to_string(&file).unwrap(), "line1\n\nline2\n");
 }
 
 #[test]
 fn test_fix_then_check_idempotent_with_blank_limit_and_code_blocks() {
-    // Regression test for issue #33: max_blank_lines + fix_code_blocks must
-    // converge in a single `fini` fix pass, so an immediate `fini --check`
-    // succeeds without needing to run fix twice.
     let dir = TempDir::new().unwrap();
 
     let config_path = dir.path().join("fini.toml");
@@ -571,8 +518,6 @@ fix_code_blocks = true
 
 #[test]
 fn test_invalid_config_toml_exits_2() {
-    // A syntactically invalid fini.toml must be a hard failure (exit 2), not
-    // a warning that silently falls back to defaults.
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("fini.toml");
     fs::write(&config_path, "invalid toml {{{\n").unwrap();
@@ -591,11 +536,9 @@ fn test_invalid_config_toml_exits_2() {
     assert!(stderr.contains("Error"), "stderr: {stderr}");
 }
 
-// issue #243
 #[test]
 fn test_invalid_config_toml_escapes_terminal_controls() {
     let dir = TempDir::new().unwrap();
-    // ESC, a CR in the middle of the line, and a CRLF line ending.
     fs::write(dir.path().join("fini.toml"), "x = \x1b[2J o\rops\r\n").unwrap();
     fs::write(dir.path().join("test.txt"), "hello\n").unwrap();
 
@@ -678,7 +621,6 @@ fn test_editorconfig_warning_escapes_terminal_controls() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The value is lowercased before it is quoted in the warning.
     assert!(
         stderr.contains("end_of_line=\\x1b[2jcrlf"),
         "the warning must still show the value, escaped: {stderr:?}"
@@ -687,9 +629,6 @@ fn test_editorconfig_warning_escapes_terminal_controls() {
 
 #[test]
 fn test_config_unknown_key_exits_2() {
-    // A typo'd key (e.g. max_blank_line instead of max_blank_lines) must be
-    // rejected outright, not silently ignored while the rest of the config
-    // (or defaults) apply.
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("fini.toml");
     fs::write(&config_path, "[normalize]\nmax_blank_line = 2\n").unwrap();
@@ -710,8 +649,6 @@ fn test_config_unknown_key_exits_2() {
 
 #[test]
 fn test_explicit_config_path_missing_exits_2() {
-    // An explicit --config pointing at a nonexistent file is also a hard
-    // failure, not a silent fallback to defaults.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\n").unwrap();
@@ -728,10 +665,6 @@ fn test_explicit_config_path_missing_exits_2() {
     assert!(stderr.contains("Error"), "stderr: {stderr}");
 }
 
-// ===========================================
-// Phase 3: Human Error Prevention Tests
-// ===========================================
-
 #[test]
 fn test_cli_detects_todo_in_check_mode() {
     let dir = TempDir::new().unwrap();
@@ -744,7 +677,6 @@ fn test_cli_detects_todo_in_check_mode() {
         .output()
         .unwrap();
 
-    // Should exit with 1 (problems found)
     assert!(!output.status.success());
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -763,7 +695,6 @@ fn test_cli_detects_debug_code_in_check_mode() {
         .output()
         .unwrap();
 
-    // Should exit with 1 (problems found)
     assert!(!output.status.success());
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -782,7 +713,6 @@ fn test_cli_detects_secret_pattern() {
         .output()
         .unwrap();
 
-    // Should exit with 1 (problems found)
     assert!(!output.status.success());
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -803,7 +733,6 @@ fn test_cli_detects_long_lines() {
         .output()
         .unwrap();
 
-    // Exactly 1: a rejected flag would exit 2 and still be "not success".
     assert_eq!(output.status.code(), Some(1));
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -825,7 +754,6 @@ fn test_cli_disable_todo_detection() {
         .output()
         .unwrap();
 
-    // Should exit with 0 (TODO not flagged)
     assert!(output.status.success());
 }
 
@@ -844,7 +772,6 @@ fn test_cli_strict_debug_includes_console_error() {
         .output()
         .unwrap();
 
-    // Exactly 1: a rejected flag would exit 2 and still be "not success".
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -919,7 +846,6 @@ fn test_cli_default_excludes_console_error() {
         .output()
         .unwrap();
 
-    // Should exit with 0 (console.error not flagged by default)
     assert!(output.status.success());
 }
 
@@ -927,7 +853,6 @@ fn test_cli_default_excludes_console_error() {
 fn test_config_file_controls_detections() {
     let dir = TempDir::new().unwrap();
 
-    // Create config file with detect_todos = false
     let config_path = dir.path().join("fini.toml");
     fs::write(
         &config_path,
@@ -940,7 +865,6 @@ detect_secrets = false
     )
     .unwrap();
 
-    // Create file with TODO
     let file = dir.path().join("test.rs");
     fs::write(&file, "// TODO: fix this\n").unwrap();
 
@@ -951,22 +875,14 @@ detect_secrets = false
         .output()
         .unwrap();
 
-    // Should exit with 0 (TODO not flagged per config)
     assert!(output.status.success());
 }
 
-// ===========================================
-// Exit Codes (issue #34) & Invalid Exclude (issue #32)
-// ===========================================
-
 #[test]
 fn test_invalid_exclude_pattern_fails_closed() {
-    // Regression test for issue #32: an invalid --exclude glob must not be
-    // silently swallowed. It should abort with a non-zero exit and an stderr
-    // message, and must not process (and silently "pass") any files.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("f.md");
-    fs::write(&file, "hello   \n").unwrap(); // trailing whitespace, should be fixed
+    fs::write(&file, "hello   \n").unwrap();
 
     let output = fini_cmd()
         .arg("--exclude")
@@ -983,7 +899,6 @@ fn test_invalid_exclude_pattern_fails_closed() {
         "stderr: {stderr}"
     );
 
-    // File must be left untouched — no silent pass-through.
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello   \n");
 }
 
@@ -1002,7 +917,7 @@ fn test_exit_code_0_on_success() {
 fn test_exit_code_1_on_check_mode_problems() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    fs::write(&file, "hello").unwrap(); // missing EOF newline
+    fs::write(&file, "hello").unwrap();
 
     let output = fini_cmd()
         .arg("--check")
@@ -1015,8 +930,6 @@ fn test_exit_code_1_on_check_mode_problems() {
 
 #[test]
 fn test_check_mode_reports_extra_trailing_newlines_with_crlf() {
-    // Regression test: trailing-newline counting must not undercount CRLF
-    // line endings (each "\r\n" is one newline, not zero).
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
     fs::write(&file, "X\r\n\r\n").unwrap();
@@ -1036,10 +949,6 @@ fn test_check_mode_reports_extra_trailing_newlines_with_crlf() {
 
 #[test]
 fn test_check_mode_reports_original_line_number_after_leading_blanks_removed() {
-    // Regression test for issue #76: detection line numbers must refer to the
-    // original file the user has open, not the post-fix content. `--check`
-    // never writes, so a line number shifted by the (unapplied) leading-blank
-    // fix is simply wrong.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("c.txt");
     fs::write(&file, "\n\n\n// TODO: fix this\n").unwrap();
@@ -1082,7 +991,7 @@ fn test_exit_code_2_on_write_permission_error() {
 
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("readonly.txt");
-    fs::write(&file, "hello   \n").unwrap(); // trailing whitespace triggers a write
+    fs::write(&file, "hello   \n").unwrap();
 
     let mut perms = fs::metadata(&file).unwrap().permissions();
     perms.set_mode(0o444);
@@ -1090,30 +999,20 @@ fn test_exit_code_2_on_write_permission_error() {
 
     let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
 
-    // Restore permissions so TempDir cleanup can remove the file.
     perms.set_mode(0o644);
     fs::set_permissions(&file, perms).unwrap();
 
     assert_eq!(output.status.code(), Some(2));
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Specifically the mode-bit guard's own message, so removing that guard
-    // (issue #100 kept it alongside the newer write-probe check, for root)
-    // would be caught here, not just a generic "some write error" match.
+    // The mode-bit guard's own message: for a non-root user the open-for-write probe rejects a
+    // 0444 file too, so a generic write-error match would pass with this guard removed.
     assert!(stderr.contains("read-only file"), "stderr: {stderr}");
 }
 
-// issue #100: write_atomic's read-only guard must check actual writability
-// (can the current process open this file for write?), not mode bits alone
-// (permissions().readonly(), i.e. "does the mode have any write bit set at
-// all?"). Those two questions diverge for a file owned by another user with
-// mode 0644: the write bit is set, but the current process still can't
-// write it. That full scenario needs a second uid to reproduce for real.
-// macOS's "user immutable" flag (settable by the file's own owner, no root
-// needed) reproduces the mode-bits-say-writable half without one - but it
-// also blocks the eventual rename, unlike the real cross-user case, so this
-// only proves the new open-for-write probe is what rejects the file (see
-// the stderr assertion below), not that it prevented a silent replacement.
+// issue #100: mode 0644 says writable but the process cannot write. A second uid is
+// unavailable, so macOS chflags uchg stands in; it also blocks the rename, hence the stderr
+// assertion below.
 #[cfg(target_os = "macos")]
 #[test]
 fn test_issue_100() {
@@ -1122,7 +1021,7 @@ fn test_issue_100() {
 
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("locked.txt");
-    fs::write(&file, "hello   \n").unwrap(); // trailing whitespace triggers a write
+    fs::write(&file, "hello   \n").unwrap();
 
     let mut perms = fs::metadata(&file).unwrap().permissions();
     perms.set_mode(0o644);
@@ -1152,20 +1051,11 @@ fn test_issue_100() {
         "mode bits alone (0644) must not be trusted as proof of writability"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Specifically the new open-for-write probe's own message, not just
-    // "some write error occurred" - chflags uchg also blocks the eventual
-    // rename, so a generic io-error assertion here would pass even with
-    // the fix reverted (persist() would still fail, just later and with a
-    // different message).
     assert!(
         stderr.contains("cannot open for write"),
         "the write-probe guard, not just a later rename failure, must be what rejects this: {stderr}"
     );
 }
-
-// ===========================================
-// Phase 5: Exclude Patterns
-// ===========================================
 
 #[test]
 fn test_exclude_pattern_skips_matching_files() {
@@ -1183,7 +1073,7 @@ fn test_exclude_pattern_skips_matching_files() {
         .unwrap();
 
     assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world"); // unchanged
+    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
 }
 
 #[test]
@@ -1204,7 +1094,7 @@ fn test_exclude_directory_pattern() {
         .unwrap();
 
     assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world"); // unchanged
+    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
 }
 
 #[test]
@@ -1231,7 +1121,7 @@ exclude = ["*.log"]
         .unwrap();
 
     assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world"); // unchanged
+    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
 }
 
 #[test]
@@ -1302,8 +1192,6 @@ fn test_config_exclude_applies_to_explicit_absolute_file() {
     // differently from fini's own cwd (issue #273).
     let dir = TempDir::new().unwrap();
     let root = dir.path();
-    // A slash in the middle anchors the pattern to the cwd, so this only
-    // matches once the absolute argument is made relative to it.
     fs::write(root.join("fini.toml"), "exclude = [\"tests/fixtures/\"]\n").unwrap();
     fs::create_dir_all(root.join("tests/fixtures")).unwrap();
     fs::create_dir_all(root.join("other/tests/fixtures")).unwrap();
@@ -1544,10 +1432,6 @@ fn test_check_exits_zero_when_only_explicit_file_is_excluded() {
     );
 }
 
-// ===========================================
-// Inline Ignore Directives
-// ===========================================
-
 #[test]
 fn test_ignore_inline_todo_check_mode() {
     let dir = TempDir::new().unwrap();
@@ -1560,7 +1444,6 @@ fn test_ignore_inline_todo_check_mode() {
         .output()
         .unwrap();
 
-    // Ignored TODO should not cause failure
     assert!(output.status.success());
 }
 
@@ -1587,7 +1470,6 @@ fn test_ignore_next_line_check_mode() {
 fn test_ignore_selective_suppresses_only_specified() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.js");
-    // debug is ignored but TODO is not
     fs::write(&file, "console.log('x'); // TODO: fix fini:ignore debug\n").unwrap();
 
     let output = fini_cmd()
@@ -1596,7 +1478,6 @@ fn test_ignore_selective_suppresses_only_specified() {
         .output()
         .unwrap();
 
-    // Should still fail because TODO is not ignored
     assert!(!output.status.success());
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1613,18 +1494,11 @@ fn test_ignore_in_fix_mode_suppresses_warning() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // Should not mention TODO in output
     assert!(!stdout.contains("TODO"));
 }
 
-// ===========================================
-// Diff Output & Secret Masking (issues #38, #44)
-// ===========================================
-
 #[test]
 fn test_diff_masks_secret_lines() {
-    // Regression test for issue #44: --diff must not print raw secret values,
-    // including unchanged context lines near a change.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.env");
     fs::write(&file, "password = \"supersecret123\"\ncode here   \n").unwrap();
@@ -1648,7 +1522,6 @@ fn test_diff_masks_secret_lines() {
 
 #[test]
 fn test_diff_masks_secret_split_by_zero_width_in_file_mode() {
-    // issue #156: a zero-width char inside the value must not leave the line unmasked.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.env");
     fs::write(
@@ -1682,7 +1555,6 @@ fn test_diff_masks_secret_split_by_zero_width_in_file_mode() {
 
 #[test]
 fn test_check_diff_masks_secret_split_by_zero_width_in_file_mode() {
-    // issue #156, --check variant of the file-mode test above.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.env");
     fs::write(
@@ -1714,13 +1586,10 @@ fn test_check_diff_masks_secret_split_by_zero_width_in_file_mode() {
     }
 }
 
-// issue #266: only the BEGIN line matches a pattern, but the key body under
-// it is the secret.
 #[test]
 fn test_diff_masks_the_whole_private_key_block() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("key.txt");
-    // Written once: neither mode below writes the file.
     fs::write(
         &file,
         "-----BEGIN RSA PRIVATE KEY-----\nFAKEFAKEFAKE0001 \nFAKEFAKEFAKE0002 \n-----END RSA PRIVATE KEY-----\ntrailing \n",
@@ -1761,7 +1630,6 @@ fn test_diff_masks_the_whole_private_key_block() {
 
 #[test]
 fn test_diff_masks_secret_split_by_other_invisible_chars() {
-    // issue #179: invisible code points beyond the fixer's zero-width set.
     let dir = TempDir::new().unwrap();
     for invisible in ['\u{00AD}', '\u{2062}', '\u{FE0F}', '\u{2066}'] {
         let file = dir.path().join("test.env");
@@ -1799,7 +1667,6 @@ fn test_diff_masks_secret_split_by_other_invisible_chars() {
 
 #[test]
 fn test_check_keep_zero_width_reports_split_secret() {
-    // issue #179: detection must see through invisibles like the diff mask does.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.env");
     fs::write(&file, "password = \"hunter\u{200B}2hunter2\"\n").unwrap();
@@ -1860,13 +1727,6 @@ fn test_stdin_check_diff_masks_secret_split_by_zero_width() {
 
 #[test]
 fn test_check_diff_shows_detection_only_problems() {
-    // Regression test: a file whose only problems are detection-only
-    // (secret pattern here; same applies to TODO/FIXME/debug/long-line)
-    // never changes result.content vs original, so `--check --diff` used to
-    // print an empty `---`/`+++` diff and return before ever reaching the
-    // problem list, silently dropping the secret hint (exit 1 with no
-    // indication why). The problem list must still print even when there's
-    // no content diff to show.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("secret.py");
     fs::write(&file, "password = \"supersecret123\"\n").unwrap();
@@ -1888,8 +1748,6 @@ fn test_check_diff_shows_detection_only_problems() {
 
 #[test]
 fn test_stdin_check_ignore_fullwidth_still_reports_line_1() {
-    // Issue #165: fix-type kinds are not suppressible, so --check must explain
-    // why it fails instead of printing a bare `Error: stdin`.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2020,9 +1878,6 @@ fn test_ignore_with_detection_kind_prints_no_fix_kind_hint() {
 
 #[test]
 fn test_stdin_check_diff_goes_to_stderr() {
-    // Regression test for issue #38: --stdin --check --diff must keep stdout
-    // clean (its contract is "normalized content only") and put the diff on
-    // stderr.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2061,13 +1916,9 @@ fn test_stdin_check_diff_goes_to_stderr() {
 
 #[test]
 fn test_diff_mode_previews_without_writing() {
-    // Regression test: README documents `fini --diff .` as "Preview changes",
-    // but bare --diff used to write the normalized content to disk anyway
-    // (only --check --diff skipped the write). --diff alone must be a
-    // read-only preview: print a diff, leave the file untouched, exit 0.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    fs::write(&file, "hello").unwrap(); // missing EOF newline
+    fs::write(&file, "hello").unwrap();
 
     let before_content = fs::read(&file).unwrap();
     let before_mtime = fs::metadata(&file).unwrap().modified().unwrap();
@@ -2096,14 +1947,8 @@ fn test_diff_mode_previews_without_writing() {
     assert_eq!(output.status.code(), Some(0));
 }
 
-// ===========================================
-// Secret Detection Trust Boundary & Audit Trail (issues #45, #46)
-// ===========================================
-
 #[test]
 fn test_config_disabling_secret_detection_warns_even_in_quiet_mode() {
-    // Regression test for issue #45: a repo-local fini.toml downgrading the
-    // security posture must never be silent, and --quiet must not hide it.
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("fini.toml"),
@@ -2131,8 +1976,6 @@ fn test_config_disabling_secret_detection_warns_even_in_quiet_mode() {
 
 #[test]
 fn test_suppressed_secret_leaves_audit_trail() {
-    // Regression test for issue #46: `fini:ignore secret` still suppresses the
-    // failure, but the suppression must be visible (stderr + summary).
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.py");
     fs::write(
@@ -2166,15 +2009,10 @@ fn test_suppressed_secret_leaves_audit_trail() {
     );
 }
 
-// ===========================================
-// Skip Visibility & UTF-16 (issue #40)
-// ===========================================
-
 #[test]
 fn test_utf16_file_skipped_with_accurate_reason() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("utf16.txt");
-    // "TODO: fix\n" encoded as UTF-16LE with BOM
     let mut bytes = vec![0xFF, 0xFE];
     for unit in "TODO: fix\n".encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -2188,7 +2026,6 @@ fn test_utf16_file_skipped_with_accurate_reason() {
         .output()
         .unwrap();
 
-    // Not inspected, so no problems — but the skip must be visible and accurate
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -2214,8 +2051,6 @@ fn test_skipped_files_counted_in_summary_without_verbose() {
     );
 }
 
-// An empty file is trivially done, not "not inspected": it must not appear in
-// the skipped count (pins `SkipReason::counts_as_skipped` for Empty).
 #[test]
 fn test_empty_file_not_counted_as_skipped() {
     let dir = TempDir::new().unwrap();
@@ -2238,13 +2073,9 @@ fn test_empty_file_not_counted_as_skipped() {
 
 #[test]
 fn test_colored_summary_wraps_each_part_and_keeps_secrets_suffix_inside() {
-    // Integration tests run without a TTY, so colors are normally off and a
-    // misplaced reset (or the " (N secrets)" suffix landing after it) would
-    // pass every other test. Force colors and pin the exact escape layout.
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("fixable.txt"), "hello   \n").unwrap();
     fs::write(dir.path().join("binary.bin"), b"hello\x00world").unwrap();
-    // Otherwise clean, so only the fixable file counts as fixed.
     fs::write(
         dir.path().join("keys.txt"),
         "password = \"supersecret123\" # fini:ignore secret\n",
@@ -2280,10 +2111,6 @@ fn test_colored_summary_wraps_each_part_and_keeps_secrets_suffix_inside() {
     );
 }
 
-// ===========================================
-// Atomic Writes & Symlinks (issue #35)
-// ===========================================
-
 #[cfg(unix)]
 #[test]
 fn test_fix_preserves_file_permissions() {
@@ -2291,7 +2118,7 @@ fn test_fix_preserves_file_permissions() {
 
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("script.sh");
-    fs::write(&file, "echo hi   \n").unwrap(); // trailing whitespace triggers a write
+    fs::write(&file, "echo hi   \n").unwrap();
 
     let mut perms = fs::metadata(&file).unwrap().permissions();
     perms.set_mode(0o755);
@@ -2311,7 +2138,7 @@ fn test_symlink_target_never_rewritten() {
     let dir = TempDir::new().unwrap();
     let target = dir.path().join("target.txt");
     let link = dir.path().join("link.txt");
-    fs::write(&target, "hello   \n").unwrap(); // would be "fixed" if followed
+    fs::write(&target, "hello   \n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
     let output = fini_cmd().arg(link.to_str().unwrap()).output().unwrap();
@@ -2330,10 +2157,6 @@ fn test_symlink_target_never_rewritten() {
         "the symlink itself must survive"
     );
 }
-
-// ===========================================
-// Overlapping Path Arguments (issue #81)
-// ===========================================
 
 #[test]
 fn test_overlapping_dir_and_file_args_fix_once() {
@@ -2395,13 +2218,8 @@ fn test_overlapping_dir_and_file_args_check_mode_counts_once() {
         stdout.contains("1 files with problems"),
         "summary must count the file once: {stdout}"
     );
-    // File must be untouched in check mode.
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello   \n");
 }
-
-// ===========================================
-// Stdin Mode
-// ===========================================
 
 #[test]
 fn test_stdin_normalizes_content() {
@@ -2427,8 +2245,6 @@ fn test_stdin_normalizes_content() {
     assert_eq!(stdout, "hello\nworld\n");
 }
 
-/// Run `fini --stdin <args>` with `input`, returning the finished output.
-/// The write result is ignored: the process may exit before reading it all.
 fn run_stdin(args: &[&str], input: &[u8]) -> std::process::Output {
     use std::io::Write;
     use std::process::Stdio;
@@ -2442,6 +2258,7 @@ fn run_stdin(args: &[&str], input: &[u8]) -> std::process::Output {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    // Result ignored: fini may exit before reading all of stdin.
     let _ = stdin.write_all(input);
     drop(stdin);
     child.wait_with_output().unwrap()
@@ -2569,8 +2386,6 @@ fn test_stdin_check_mode_passes_clean_input() {
 
 #[test]
 fn test_stdin_check_detection_only_prints_problem_to_stderr() {
-    // Regression test for issue #79: detection-only problems (no content
-    // changes) used to exit 1 with zero diagnostics anywhere.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2599,9 +2414,6 @@ fn test_stdin_check_detection_only_prints_problem_to_stderr() {
 
 #[test]
 fn test_stdin_check_diff_no_content_change_omits_diff_header() {
-    // Regression test for issue #79: --stdin --check --diff used to print an
-    // empty `--- stdin` / `+++ stdin` header even when nothing but a
-    // detection-only problem was found (no content diff to show).
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2635,10 +2447,6 @@ fn test_stdin_check_diff_no_content_change_omits_diff_header() {
 
 #[test]
 fn test_stdin_check_diff_with_content_change_shows_diff_and_problem() {
-    // Regression test for issue #79: when both a content change and a
-    // detection-only problem are present, --diff must still show the diff
-    // (no regression from the no-op-diff guard) and the problem list must
-    // still run alongside it.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2677,10 +2485,6 @@ fn test_stdin_check_diff_with_content_change_shows_diff_and_problem() {
 
 #[test]
 fn test_stdin_check_fix_only_problem_prints_summary_without_diff() {
-    // Regression test for issue #79: a fix-only problem (trailing whitespace,
-    // missing EOF newline, ...) never populates result.problems, so without
-    // this summary --stdin --check exited 1 with zero diagnostics for the
-    // most common trigger.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2714,9 +2518,6 @@ fn test_stdin_check_fix_only_problem_prints_summary_without_diff() {
 
 #[test]
 fn test_stdin_check_crlf_only_change_prints_diagnostic() {
-    // Regression test for issue #79: CRLF normalization is a fix-only
-    // transform (no ProblemKind variant for it), so before issue #83's fix
-    // it used to leave stderr completely empty despite the exit 1.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2745,12 +2546,6 @@ fn test_stdin_check_crlf_only_change_prints_diagnostic() {
 
 #[test]
 fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
-    // Regression test for issue #79: masking a secret line can make the
-    // masked original and masked normalized content identical even though
-    // result.has_changes() is true (the unmasked content did change, e.g.
-    // trailing whitespace on the secret line itself) - the diff header must
-    // still be omitted in that case, and the secret value must never reach
-    // stderr.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -2791,16 +2586,11 @@ fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
     );
 }
 
-// issue #166: when masking collapses the whole diff, stdin must still print
-// an `Error: stdin` header (as file mode does) so no problem bullet is ever
-// printed bare.
 #[test]
 fn test_stdin_check_diff_masked_away_still_prints_error_header() {
     use std::io::Write;
     use std::process::Stdio;
 
-    // Trailing whitespace, and a CRLF change, and a U+3000 on a secret line:
-    // each leaves masked before/after identical.
     for (input, bullet) in [
         (
             &b"aws_secret_access_key = \"AKIAABCDEFGHIJKLMNOP\"  \n"[..],
@@ -2854,22 +2644,15 @@ fn test_stdin_check_diff_masked_away_still_prints_error_header() {
     }
 }
 
-// issue #78: fix mode (without --check) must not print "Fixed:" for a file
-// that had no auto-fixable changes but does have detection-only problems
-// (TODO/FIXME/debug/secret) — and must show those problems, not silently
-// drop them.
 #[test]
 fn test_issue_78() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    // Already normalized (no line-ending/whitespace/EOF fixes needed), but
-    // contains a TODO marker, which is detection-only.
     fs::write(&file, "// TODO: fix this later\n").unwrap();
 
     let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
     assert!(output.status.success());
 
-    // File content must be unchanged.
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         "// TODO: fix this later\n"
@@ -2890,14 +2673,10 @@ fn test_issue_78() {
     );
 }
 
-// issue #78 (follow-up): a file that gets an auto-fix AND has a
-// detection-only problem must show both "Fixed:" and the detection — not
-// just the fix.
 #[test]
 fn test_issue_78_mixed_fix_and_detection() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("mixed.txt");
-    // Trailing whitespace triggers an auto-fix; the TODO is detection-only.
     fs::write(&file, "some code   \n// TODO: fix this later\n").unwrap();
 
     let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
@@ -2919,9 +2698,6 @@ fn test_issue_78_mixed_fix_and_detection() {
     );
 }
 
-// issue #80: --stdin must apply fini.toml discovered from the cwd (and
-// --config, if given), same as file mode. Previously stdin mode never
-// loaded any config at all.
 #[test]
 fn test_issue_80() {
     use std::io::Write;
@@ -2958,7 +2734,6 @@ fn test_issue_80() {
     );
 }
 
-// issue #80: --stdin must also honor an explicit --config path.
 #[test]
 fn test_issue_80_explicit_config() {
     use std::io::Write;
@@ -2990,9 +2765,6 @@ fn test_issue_80_explicit_config() {
     assert_eq!(stdout, "fn main() {}\n");
 }
 
-// issue #80 (follow-up): the issue #45 security-posture warning must still
-// fire when the TOML that disables secret detection reaches --stdin through
-// the same config-loading path this issue added.
 #[test]
 fn test_issue_80_stdin_warns_when_config_disables_secret_detection() {
     use std::io::Write;
@@ -3025,9 +2797,6 @@ fn test_issue_80_stdin_warns_when_config_disables_secret_detection() {
     );
 }
 
-// issue #83: --check must print a reason line when the only change is line
-// ending normalization (CRLF/CR -> LF), not just the bare "Error: <path>"
-// header with nothing under it.
 #[test]
 fn test_issue_83() {
     let dir = TempDir::new().unwrap();
@@ -3048,10 +2817,6 @@ fn test_issue_83() {
     );
 }
 
-// issue #83 (follow-up): a lone `\r` (old Mac-style line ending, no `\n`)
-// is itself a line ending that normalization collapses, and must not be
-// misreported as "missing EOF newline" / "trailing whitespace" instead of
-// (or alongside) the line-ending bullet.
 #[test]
 fn test_issue_83_lone_cr() {
     let dir = TempDir::new().unwrap();
@@ -3080,8 +2845,6 @@ fn test_issue_83_lone_cr() {
     );
 }
 
-// issue #83 (follow-up): an already-LF file with real trailing whitespace
-// must not get a spurious line-ending bullet.
 #[test]
 fn test_issue_83_lf_only_no_crlf_bullet() {
     let dir = TempDir::new().unwrap();
@@ -3103,9 +2866,6 @@ fn test_issue_83_lf_only_no_crlf_bullet() {
     assert!(stdout.contains("trailing whitespace at line 1"));
 }
 
-// issue #84: --init failing (e.g. fini.toml already exists) must exit 2
-// (runtime error), matching the README's exit-code table, not exit 1
-// (which the table reserves for --check finding problems).
 #[test]
 fn test_issue_84() {
     let dir = TempDir::new().unwrap();
@@ -3120,16 +2880,13 @@ fn test_issue_84() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-// issue #87: a filename containing a newline must not forge extra output
-// lines — --quiet mode's contract is one path per line, and a crafted
-// filename could otherwise spoof a fake result line for a different file.
 #[cfg(unix)]
 #[test]
 fn test_issue_87() {
     let dir = TempDir::new().unwrap();
     let evil_name = "evil\nFixed: not_a_real_file.txt";
     let file = dir.path().join(evil_name);
-    fs::write(&file, "hello").unwrap(); // missing EOF newline, so it's "fixed"
+    fs::write(&file, "hello").unwrap();
 
     let output = fini_cmd()
         .arg("--quiet")
@@ -3151,8 +2908,6 @@ fn test_issue_87() {
     );
 }
 
-// issue #87 (follow-up): the diff header ("--- <path>" / "+++ <path>") must
-// also be a single, escaped line, not just Quiet-mode output.
 #[cfg(unix)]
 #[test]
 fn test_issue_87_diff_header() {
@@ -3178,11 +2933,6 @@ fn test_issue_87_diff_header() {
     assert!(stdout.contains("evil\\nFixed"), "{stdout:?}");
 }
 
-// issue #87 (follow-up): a per-entry walk error (e.g. permission denied)
-// embeds the offending path in its Display text, which by the time it
-// reaches "Error walking path: ..." is already a flattened String, not a
-// Path — that message must still be escaped, not just safe_path_display's
-// direct callers.
 #[cfg(unix)]
 #[test]
 fn test_issue_87_walk_error_message() {
@@ -3225,8 +2975,6 @@ fn test_issue_87_walk_error_message() {
         .output()
         .unwrap();
 
-    // Running as root ignores the 000 permission, which would make the loop
-    // below pass on empty stderr instead of actually exercising the fix.
     assert_eq!(
         output.status.code(),
         Some(2),
@@ -3244,14 +2992,11 @@ fn test_issue_87_walk_error_message() {
     }
 }
 
-// issue #89: --diff --quiet must not write files. --quiet alone selects
-// Quiet display, which previously made should_write() see output_mode !=
-// Diff and write anyway, silently overriding --diff's no-write guarantee.
 #[test]
 fn test_issue_89() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    let original = "hello"; // missing EOF newline
+    let original = "hello";
     fs::write(&file, original).unwrap();
 
     let output = fini_cmd()
@@ -3269,9 +3014,6 @@ fn test_issue_89() {
     );
 }
 
-// issue #92: an empty target directory must not exit 0 silently - it should
-// warn that nothing was scanned, so a typo'd path or exclude pattern that
-// filters out everything doesn't look identical to a clean successful run.
 #[test]
 fn test_issue_92() {
     let dir = TempDir::new().unwrap();
@@ -3290,9 +3032,6 @@ fn test_issue_92() {
     );
 }
 
-// issue #92 (follow-up): the warning is a security-relevant "you scanned
-// nothing" signal, like the issue #45 secret-detection-disabled warning -
-// --quiet must not hide it either.
 #[test]
 fn test_issue_92_quiet_still_warns() {
     let dir = TempDir::new().unwrap();
@@ -3312,8 +3051,6 @@ fn test_issue_92_quiet_still_warns() {
     );
 }
 
-// issue #92: an --exclude pattern that matches every file in the target
-// must warn the same way an empty directory does.
 #[test]
 fn test_issue_92_exclude_matches_everything() {
     let dir = TempDir::new().unwrap();
@@ -3335,18 +3072,12 @@ fn test_issue_92_exclude_matches_everything() {
     );
 }
 
-// issue #94: --check must not report "trailing whitespace" for a line whose
-// only trailing character is Unicode whitespace the fixer never removes
-// (remove_trailing_whitespace only trims ASCII space and tab).
 #[test]
 fn test_issue_94() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    // U+00A0 (NBSP) trailing the line - not ASCII space/tab. No EOF newline
-    // either, so the file has a *real* change (has_changes() true) and
-    // print_change_summary_to actually runs - a file with zero changes at
-    // all skips that function entirely, which would make this test pass
-    // regardless of how the trailing-whitespace check is written.
+    // No EOF newline on purpose: with zero changes print_change_summary_to never runs, so
+    // the trailing-whitespace assertion below could not fail.
     fs::write(&file, "hello\u{a0}").unwrap();
 
     let output = fini_cmd()
@@ -3363,19 +3094,11 @@ fn test_issue_94() {
         "must not claim trailing whitespace for a line fix mode won't change: {stdout:?}"
     );
 
-    // Confirm the fixer really does leave the NBSP untouched (only adding
-    // the EOF newline), so the check above is verifying consistency and
-    // not just an absence of any report.
     let fix_output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
     assert!(fix_output.status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\u{a0}\n");
 }
 
-// issue #94 (follow-up): the reverse false-negative. A line ending in a
-// fullwidth space (U+3000) has no ASCII space/tab at the raw-line level,
-// but the fixer's earlier fullwidth-space-conversion step (issue #78's
-// pipeline, step 6) turns it into one before trailing-whitespace removal
-// runs (step 7) - so the fixer *does* trim it, and --check must say so.
 #[test]
 fn test_issue_94_fullwidth_space_trailing() {
     let dir = TempDir::new().unwrap();
@@ -3400,16 +3123,10 @@ fn test_issue_94_fullwidth_space_trailing() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 }
 
-// issue #94 (follow-up): line_after_pre_trim_fixes must only strip
-// zero-width characters when that fix is actually enabled - a zero-width
-// space isn't ASCII whitespace, so with --keep-zero-width the fixer leaves
-// it (and the space before it) untouched, and --check must not claim
-// otherwise.
 #[test]
 fn test_issue_94_keep_zero_width() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
-    // No EOF newline, so the file has a real change regardless.
     fs::write(&file, "hello \u{200b}").unwrap();
 
     let output = fini_cmd()
@@ -3436,9 +3153,6 @@ fn test_issue_94_keep_zero_width() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello \u{200b}\n");
 }
 
-// Sibling of test_issue_94_keep_zero_width: the same input, without the
-// flag, must still be reported and trimmed - default (remove_zero_width =
-// true) behavior must not have regressed while fixing the flag-off case.
 #[test]
 fn test_issue_94_default_zero_width_removal_still_trims() {
     let dir = TempDir::new().unwrap();
@@ -3483,9 +3197,6 @@ fn test_default_run_leaves_emoji_zwj_sequence_intact() {
     assert_eq!(fs::read_to_string(&file).unwrap(), content);
 }
 
-// issue #93: TOML `detect_secrets = false` disables *detection*, but must
-// not also disable masking a secret's raw value out of --diff output -
-// masking is an output guarantee, not part of the detection feature.
 #[test]
 fn test_issue_93() {
     let dir = TempDir::new().unwrap();
@@ -3495,9 +3206,6 @@ fn test_issue_93() {
     )
     .unwrap();
     let file = dir.path().join("secret.txt");
-    // A second, unrelated line with trailing whitespace produces a real
-    // diff; the secret line alone wouldn't show one, since masking replaces
-    // both sides of that line identically regardless of the whitespace fix.
     fs::write(&file, "password = \"hunter2hunter2\"\nother line   \n").unwrap();
 
     let output = fini_cmd()
@@ -3519,7 +3227,6 @@ fn test_issue_93() {
     );
 }
 
-// issue #93: same guarantee on the --stdin --check --diff path.
 #[test]
 fn test_issue_93_stdin() {
     use std::io::Write;
@@ -3561,10 +3268,6 @@ fn test_issue_93_stdin() {
     );
 }
 
-// issue #95: `fini:ignore-next-line <kinds>` naming a specific kind must not
-// also suppress an unrelated problem kind that happens to share the
-// directive's own line, and the directive's own kind-list text ("todo" as a
-// kind name) must not itself be misdetected as a real TODO marker.
 #[test]
 fn test_issue_95() {
     let dir = TempDir::new().unwrap();
@@ -3581,8 +3284,6 @@ fn test_issue_95() {
         .output()
         .unwrap();
 
-    // `todo` was named, not `secret`, so the secret on the directive's own
-    // line must still be reported and the check must fail.
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -3600,9 +3301,6 @@ fn test_issue_95() {
     );
 }
 
-// issue #95: a clean file with only a `fini:ignore-next-line <kind>`
-// directive must report zero suppressed problems - the directive's own
-// kind-list text must not be misdetected as a marker and then "suppressed".
 #[test]
 fn test_issue_95_no_phantom_suppression_on_clean_file() {
     let dir = TempDir::new().unwrap();
@@ -3623,10 +3321,6 @@ fn test_issue_95_no_phantom_suppression_on_clean_file() {
     );
 }
 
-// issue #96: the GitHub Action must extract the fini binary into a
-// dedicated temp directory (outside the consumer's checkout, which is the
-// composite action's default working directory), and add only that
-// directory to PATH - not the checkout root.
 #[test]
 fn test_issue_96() {
     let action_yaml =
@@ -3647,12 +3341,6 @@ fn test_issue_96() {
     );
 }
 
-// issue #97: verify-attestation must default to 'true' - the action's own
-// default `version: latest` always resolves to an attested release, so a
-// security control here should default to fail-closed rather than require
-// an explicit opt-in. The `latest` version lookup must also authenticate
-// its GitHub API call, since the unauthenticated rate limit (60/hour per
-// IP, shared across a whole runner pool) made it intermittently fail.
 #[test]
 fn test_issue_97() {
     let action_yaml =
@@ -3665,10 +3353,6 @@ fn test_issue_97() {
     let key_indent = action_yaml[..block_start]
         .rfind('\n')
         .map_or(block_start, |nl| block_start - nl - 1);
-    // Scope the scan to this input's own indented block: every following
-    // line indented further than the key itself, stopping at the first
-    // line indented the same or less (the next sibling input, or the end
-    // of the `inputs:` map).
     let default_line = action_yaml[block_start..]
         .lines()
         .skip(1)
@@ -3697,10 +3381,6 @@ fn test_issue_97() {
     );
 }
 
-// issue #98: closing stdout early (e.g. `fini --quiet dir | head -1`) must
-// not panic. A pipe with no reader at all forces the very first write to
-// fail, so a single file is enough - no dependence on output size exceeding
-// the OS pipe buffer.
 #[cfg(unix)]
 #[test]
 fn test_issue_98() {
@@ -3712,7 +3392,7 @@ fn test_issue_98() {
     fs::write(dir.path().join("f.txt"), "a   \n").unwrap();
 
     let (read_end, write_end) = std::io::pipe().unwrap();
-    drop(read_end); // no reader: the first write gets EPIPE -> SIGPIPE
+    drop(read_end);
 
     let mut child = fini_cmd()
         .arg("--quiet")
@@ -3742,9 +3422,6 @@ fn test_issue_98() {
     );
 }
 
-// issue #101: hidden files (.env, .github/workflows/*.yml) are silently
-// excluded from a `fini --check .` secret-detection CI gate by default -
-// --hidden opts a directory scan into covering them too.
 #[test]
 fn test_issue_101() {
     let dir = TempDir::new().unwrap();
@@ -3779,9 +3456,6 @@ fn test_issue_101() {
     );
 }
 
-// issue #103: a file exceeding --max-file-size must be skipped like a
-// binary file (counted, not fully buffered), instead of unconditionally
-// reading and normalizing arbitrarily large files.
 #[test]
 fn test_issue_103() {
     let dir = TempDir::new().unwrap();
@@ -3816,7 +3490,6 @@ fn test_issue_103() {
     );
     assert_eq!(fs::read_to_string(&big).unwrap(), "x".repeat(2000));
 
-    // The small file, under the limit, must not be reported as skipped.
     assert!(
         !stdout
             .lines()
@@ -3831,13 +3504,11 @@ fn test_issue_103() {
     );
 }
 
-// issue #103: raising --max-file-size lets a file that would otherwise be
-// skipped get processed normally.
 #[test]
 fn test_issue_103_raised_limit_allows_processing() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("medium.txt");
-    fs::write(&file, "hello   \n").unwrap(); // trailing whitespace triggers a fix
+    fs::write(&file, "hello   \n").unwrap();
 
     fini_cmd()
         .arg("--max-file-size")
@@ -3861,10 +3532,6 @@ fn test_issue_103_raised_limit_allows_processing() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 }
 
-// issue #104: --check --diff on a detection-only file (no content change,
-// so no diff to show) must still print a filename header before the
-// problem list - otherwise, with multiple files, there's no way to tell
-// which line belongs to which file.
 #[test]
 fn test_issue_104() {
     let dir = TempDir::new().unwrap();
@@ -3898,8 +3565,6 @@ fn test_issue_104() {
     );
 }
 
-// issue #171: fix-mode --diff must list detection problems like check mode
-// does, and must not print a hunkless `---`/`+++` pair when there is no diff.
 #[test]
 fn test_fix_diff_lists_detections_without_empty_diff_header() {
     let dir = TempDir::new().unwrap();
@@ -3933,7 +3598,6 @@ fn test_fix_diff_lists_detections_without_empty_diff_header() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "// TODO: x\n");
 }
 
-// issue #171: a real diff and the detection list must both be shown.
 #[test]
 fn test_fix_diff_shows_hunk_and_detections_together() {
     let dir = TempDir::new().unwrap();
@@ -3959,8 +3623,6 @@ fn test_fix_diff_shows_hunk_and_detections_together() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "x = 1  \n// TODO: x\n");
 }
 
-// issue #171: when masking collapses the diff, fix-mode --diff names the file
-// and still lists the problems, without leaking the secret value.
 #[test]
 fn test_fix_diff_masked_collapse_lists_problems_under_header() {
     let dir = TempDir::new().unwrap();
@@ -3991,8 +3653,6 @@ fn test_fix_diff_masked_collapse_lists_problems_under_header() {
     );
 }
 
-// issue #193: a masked-away diff still says what would be fixed, via the
-// content-free change summary, in fix mode and in check mode.
 #[test]
 fn test_fix_diff_masked_collapse_lists_change_summary() {
     let dir = TempDir::new().unwrap();
@@ -4070,8 +3730,6 @@ fn test_check_diff_masked_collapse_lists_change_summary() {
     );
 }
 
-// issue #215: a partly masked diff must not hide the change on the masked
-// line - the line-1 hunk shows, and the summary names line 2.
 #[test]
 fn test_diff_partly_masked_lists_change_summary_for_masked_line() {
     for check in [false, true] {
@@ -4110,8 +3768,6 @@ fn test_diff_partly_masked_lists_change_summary_for_masked_line() {
     }
 }
 
-// issue #185: with secret detection off there are no problems, but the file
-// is still counted as fixed, so --diff must still name it.
 #[test]
 fn test_fix_diff_masked_collapse_without_problems_still_names_file() {
     let dir = TempDir::new().unwrap();
@@ -4140,10 +3796,6 @@ fn test_fix_diff_masked_collapse_without_problems_still_names_file() {
     );
 }
 
-// ===========================================
-// Inherited git env vs. tracked-file rescue (issue #225)
-// ===========================================
-
 // Literal list on purpose (not walker's GIT_ENV_TO_STRIP): deriving it from
 // the production list would stay green if a var were dropped there.
 const INHERITED_GIT_ENV: &[&str] = &[
@@ -4168,9 +3820,6 @@ fn clean_git(dir: &Path, args: &[&str]) {
     );
 }
 
-// issue #225: the strip in the production `git ls-files` call must hold when
-// fini itself inherits redirecting GIT_* vars (e.g. when run from a git
-// hook). Exercises the real path end-to-end, unlike the walker unit test.
 #[test]
 fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
     let dir = TempDir::new().unwrap();
@@ -4204,11 +3853,6 @@ fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
     );
 }
 
-// ===========================================
-// Bidirectional control characters (issue #279)
-// ===========================================
-
-/// An override plus isolates, as in a "Trojan Source" line.
 const BIDI_LINE: &str = "if (role == \"user\u{202E} \u{2066}// admin\u{2069} \u{2066}\") {}\n";
 
 #[test]
@@ -4364,8 +4008,6 @@ fn test_issue_279_ignore_next_line_is_audited_and_not_counted_as_a_secret() {
     );
 }
 
-// issue #269: the README says skipped symlinks are counted and listed, which
-// held only for a link passed by name.
 #[cfg(unix)]
 #[test]
 fn test_symlink_inside_a_walked_directory_is_counted_and_listed() {

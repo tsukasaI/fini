@@ -15,10 +15,10 @@ impl Colors {
     pub fn new(enabled: bool) -> Self {
         if enabled {
             Self {
-                error: "\x1b[31m",   // Red
-                warning: "\x1b[33m", // Yellow
-                success: "\x1b[32m", // Green
-                info: "\x1b[36m",    // Cyan
+                error: "\x1b[31m",
+                warning: "\x1b[33m",
+                success: "\x1b[32m",
+                info: "\x1b[36m",
                 enabled: true,
             }
         } else {
@@ -41,17 +41,12 @@ impl Colors {
     }
 }
 
-/// The full should_use_colors decision, parameterized so it's testable
-/// without mutating process-global env state (or depending on a real TTY).
-/// Per the no-color.org spec: NO_COLOR disables color only when it's set
-/// *and non-empty* (issue #102).
 fn color_decision(
     force_color: bool,
     no_color: bool,
     no_color_env: Option<&std::ffi::OsStr>,
     is_tty: bool,
 ) -> bool {
-    // Priority: --no-color > --color > NO_COLOR env > TTY detection
     if no_color {
         return false;
     }
@@ -93,7 +88,6 @@ mod tests {
         assert!(!color_decision(false, false, Some(OsStr::new("1")), true));
         assert!(!color_decision(false, false, Some(OsStr::new("0")), true));
 
-        // --color still overrides NO_COLOR entirely.
         assert!(color_decision(true, false, Some(OsStr::new("1")), false));
     }
 }

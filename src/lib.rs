@@ -31,24 +31,16 @@ use std::time::SystemTime;
 
 const BINARY_CHECK_SIZE: usize = 8192;
 
-/// Files are processed in batches of this size instead of all at once: each
-/// batch is read+normalized in parallel, then applied (output/write/stats)
-/// sequentially, before the next batch starts. This bounds peak memory to
-/// roughly `CHUNK_SIZE * avg file size` (a changed file's original and
-/// normalized content are both held until it's applied) instead of holding
-/// every changed file in the run at once. 256 keeps that bound in the low
-/// tens of MB for typical source files, while staying large enough that
-/// per-chunk overhead (rayon dispatch, the sequential apply loop) is
-/// negligible next to per-file I/O cost.
+/// Chunked, not all at once: a changed file's original and normalized content are held until
+/// applied, so memory is bounded by CHUNK_SIZE * avg file size. 256 keeps that in the low tens of
+/// MB for typical source files.
 const CHUNK_SIZE: usize = 256;
 
-/// Check if content is binary by looking for null bytes in first 8192 bytes
 pub(crate) fn is_binary(content: &[u8]) -> bool {
     let check_len = content.len().min(BINARY_CHECK_SIZE);
     content[..check_len].contains(&0)
 }
 
-/// Why a file was not normalized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     Empty,
@@ -72,15 +64,12 @@ impl SkipReason {
         }
     }
 
-    /// Empty files are trivially "done"; every other skip means "this file
-    /// was not inspected".
     #[must_use]
     pub fn counts_as_skipped(self) -> bool {
         !matches!(self, Self::Empty)
     }
 }
 
-/// Result of processing a single file (pure data, no side effects)
 enum FileOutcome {
     Skipped {
         reason: SkipReason,
@@ -92,17 +81,12 @@ enum FileOutcome {
     Changed {
         original: String,
         result: NormalizeResult,
-        /// mtime/length captured at read time, re-checked just before writing
-        /// so an externally modified file is never overwritten (issue #35)
         modified: Option<SystemTime>,
         len: u64,
     },
     Error(io::Error),
 }
 
-/// Files whose `fini:ignore` directives name only fix kinds: the first one
-/// (in walk order) plus a count, so the once-per-run hint can
-/// point at a file without listing them all.
 #[derive(Default)]
 struct FixKindHintSource {
     first: Option<PathBuf>,
@@ -130,7 +114,6 @@ impl FixKindHintSource {
     }
 }
 
-/// Main entry point: process all files in given paths
 pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result<RunResult> {
     let mut result = RunResult {
         files_fixed: 0,
@@ -165,19 +148,9 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
         }
     }
 
-    // A target that resolves to zero files (an empty directory, or an
-    // --exclude/config exclude pattern that - typo'd or not - matched
-    // everything) otherwise exits 0 with no output at all, indistinguishable
-    // from a successful run over real files (issue #92). Any walk error
-    // already explains an empty result on its own, so this is additive only
-    // when nothing else said why. Not gated on --quiet: a scan that silently
-    // checked nothing is the kind of security-relevant surprise --quiet's
-    // "only report actionable results" intent doesn't cover (same
-    // reasoning as the issue #45 secret-detection-disabled warning).
-    //
-    // Not `file_paths.is_empty()`: the walk also lists symlinks, only so they
-    // are reported as skipped, and a target holding nothing but symlinks was
-    // not inspected either.
+    // Not gated on --quiet: a scan that silently checked nothing is a security-relevant surprise
+    // (issue #92). Not `file_paths.is_empty()`: the walk also lists symlinks (reported as
+    // skipped), so a target of only symlinks was not inspected either.
     let nothing_to_inspect = file_paths
         .iter()
         .all(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()));
@@ -190,12 +163,6 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     let mut fix_kind_hint = FixKindHintSource::default();
     let bar = progress::progress_bar(file_paths.len() as u64, ctx.show_progress);
 
-    // Process files in fixed-size chunks: within a chunk, read+normalize run in
-    // parallel and are collected (rayon's par_iter().collect() over a slice
-    // preserves index order); then that chunk's results are applied (output +
-    // writes + stats) sequentially before the next chunk starts. This keeps
-    // walk order intact across chunk boundaries while bounding how much
-    // changed-file content is held in memory at once (see CHUNK_SIZE).
     for chunk in file_paths.chunks(CHUNK_SIZE) {
         let outcomes: Vec<(&Path, FileOutcome)> = chunk
             .par_iter()
@@ -226,7 +193,6 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     Ok(result)
 }
 
-/// Apply one file's outcome sequentially: output, writes, stats.
 fn apply_outcome(
     path: &Path,
     outcome: &FileOutcome,
@@ -292,9 +258,7 @@ fn apply_outcome(
                         return;
                     }
                 }
-                // Counts files that changed whether or not they were
-                // actually written; --diff previews without writing,
-                // and print_summary picks the wording accordingly.
+                // Counted even when not written (--diff); print_summary words it accordingly.
                 result.files_fixed += 1;
             }
             output::print_fix_result(
@@ -312,12 +276,6 @@ fn apply_outcome(
     }
 }
 
-/// Read `reader` as UTF-8 text, applying the gates shared by file and stdin
-/// input: empty, UTF-16 BOM, binary (NUL), `max_file_size`, non-UTF-8.
-///
-/// Reads at most `max_file_size + 1` bytes, so an oversize or unbounded
-/// source is never buffered past the limit. The outer `Err` is an I/O
-/// failure; the inner `Err` is a skip decision.
 pub fn read_gated(
     mut reader: impl Read,
     max_file_size: u64,
@@ -335,8 +293,7 @@ pub fn read_gated(
         return Ok(Err(SkipReason::Empty));
     }
 
-    // A UTF-16 BOM means text in an encoding fini doesn't process; report the
-    // skip reason accurately instead of lumping it in with "binary" (issue #40)
+    // Before is_binary, which would report most UTF-16 text as binary (issue #40)
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Ok(Err(SkipReason::Utf16));
     }
@@ -345,12 +302,8 @@ pub fn read_gated(
         return Ok(Err(SkipReason::Binary));
     }
 
-    // Bound this read too: for files the size gate only checked the length at
-    // stat time, and a file can grow between that stat and this read (an
-    // actively appended log, or a hostile repo); stdin has no length at all.
-    // A security control must hold on every path, not just the common one.
-    // +1 so input of exactly the limit still isn't flagged, but anything
-    // beyond it is.
+    // Bound this read too: a file can grow after the stat-time size gate and stdin has no length.
+    // +1 so input of exactly the limit still passes.
     let remaining_allowed = max_file_size
         .saturating_add(1)
         .saturating_sub(bytes.len() as u64);
@@ -364,7 +317,6 @@ pub fn read_gated(
     Ok(String::from_utf8(bytes).map_err(|_| SkipReason::NonUtf8))
 }
 
-/// Process a single file: read, validate, normalize. Pure computation, no output.
 fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome {
     // Refuse symlinks outright: reading through one and writing back would
     // rewrite a target that may live outside the walked tree (issue #35)
@@ -389,8 +341,8 @@ fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome 
         Err(e) => return FileOutcome::Error(e),
     };
 
-    // Size gate before any read - see NormalizeConfig::max_file_size for why
-    // (issue #103).
+    // Not redundant with read_gated's bound: this skips an oversize file without reading any of
+    // it (issue #103).
     if len > normalize_config.max_file_size {
         return FileOutcome::Skipped {
             reason: SkipReason::TooLarge,
@@ -420,19 +372,14 @@ fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome 
     }
 }
 
-/// Count suppressed problems and leave an stderr audit trail for suppressed
-/// secret and bidi-control detections — even in --quiet mode — so a
-/// `fini:ignore` that hides one can be reviewed, not just trusted (issue #46).
 fn record_suppressed(path: &Path, suppressed: &[Problem], result: &mut RunResult) {
     result.suppressed += suppressed.len();
     result.suppressed_secrets +=
         output::warn_suppressed_security_detections(&output::safe_path_display(path), suppressed);
 }
 
-/// Atomically replace `path` with `content`: write to a temp file in the same
-/// directory, fsync, then rename — a crash mid-write can never truncate the
-/// original (issue #35). Refuses to write if the file was modified or replaced
-/// by a symlink between the parallel read phase and this sequential write.
+/// Not fs::write: temp file + fsync + rename, so a crash mid-write never truncates the original
+/// (issue #35).
 fn write_atomic(
     path: &Path,
     content: &str,
@@ -451,16 +398,9 @@ fn write_atomic(
             "changed on disk since it was read; not writing (re-run fini)",
         ));
     }
-    // Renaming over a read-only file succeeds (directory permissions govern
-    // rename); refuse explicitly to preserve fs::write's permission
-    // semantics. `meta.permissions().readonly()` (mode bits) alone isn't
-    // the same question as "can the current user write this file": a file
-    // owned by someone else with mode 0644 has its write bit set but still
-    // isn't writable by us, and `readonly()` would say false, letting the
-    // rename silently replace another user's file (issue #100). Keep the
-    // mode-bit check too (not replace it) - root can open a 0444 file for
-    // write (CAP_DAC_OVERRIDE), and this guard existed specifically to
-    // refuse rewriting a read-only file regardless of who's running fini.
+    // Rename succeeds over a read-only file, so refuse explicitly. Keep readonly() and the
+    // open-for-write probe: readonly() misses a 0644 file owned by someone else, while root can
+    // open a 0444 file for write (issue #100).
     if meta.permissions().readonly() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -509,10 +449,6 @@ mod tests {
             format!("{FIX_KIND_IGNORE_HINT} (in a.txt and 2 more)")
         );
     }
-
-    // ===========================================
-    // Phase 1.5: Binary Detection
-    // ===========================================
 
     #[test]
     fn test_detect_binary_with_null_byte() {

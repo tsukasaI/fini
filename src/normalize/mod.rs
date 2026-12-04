@@ -16,35 +16,22 @@ pub(crate) use fix::{line_after_pre_trim_fixes, normalize_line_endings, trim_tra
 
 #[derive(Debug, Clone)]
 pub struct NormalizeConfig {
-    /// None = no limit
     pub max_blank_lines: Option<usize>,
     pub remove_zero_width: bool,
     pub remove_leading_blanks: bool,
     pub fix_code_blocks: bool,
     pub detect_todos: bool,
     pub detect_fixmes: bool,
-    /// Includes patterns like console.log, print()
     pub detect_debug: bool,
-    /// Also flags console.error, which is excluded by default
     pub strict_debug: bool,
-    /// Detects patterns like API keys
     pub detect_secrets: bool,
-    /// Detects bidirectional embedding, override and isolate controls
-    /// ("Trojan Source")
     pub detect_bidi: bool,
-    /// None = disabled
     pub max_line_length: Option<usize>,
-    /// Files larger than this are skipped (like binary files) rather than
-    /// fully buffered - a normalization pass generates several full-length
-    /// String/Vec<&str> copies of the content, and up to CHUNK_SIZE files
-    /// process in parallel, so an unbounded multi-GB text file (a log dump,
-    /// generated SQL, a fixture) can OOM-kill the process (issue #103).
+    /// Larger files are skipped, not buffered: normalization makes several full-length copies and
+    /// CHUNK_SIZE files run in parallel, so a multi-GB text file can OOM (#103).
     pub max_file_size: u64,
 }
 
-/// Default `max_file_size`: generous for source/config files while still
-/// catching the multi-GB case issue #103 is about. Override via
-/// `--max-file-size` / `max_file_size` in fini.toml.
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 
 impl Default for NormalizeConfig {
@@ -71,11 +58,7 @@ pub struct NormalizeResult {
     pub content: String,
     pub changed: bool,
     pub problems: Vec<Problem>,
-    /// Problems suppressed by `fini:ignore` directives — kept (not discarded)
-    /// so suppressions leave an audit trail in output and summaries.
     pub suppressed: Vec<Problem>,
-    /// Some `fini:ignore` directive names only fix-type kinds, so it has no
-    /// effect; callers print `FIX_KIND_IGNORE_HINT` once per run.
     pub ignores_only_fix_kinds: bool,
 }
 
@@ -110,9 +93,6 @@ pub enum ProblemKind {
     BidiControl,
 }
 
-/// Identifiers of fix-type kinds, which `fini:ignore` accepts syntactically
-/// but can never act on (see `ProblemKind::fix_id`, which a test keeps in
-/// sync with this list).
 const FIX_KIND_IDS: [&str; 5] = [
     "fullwidth",
     "leading-blanks",
@@ -121,24 +101,17 @@ const FIX_KIND_IDS: [&str; 5] = [
     "code-block",
 ];
 
-/// Whether `id` names a fix-type kind rather than a suppressible detection.
 pub(crate) fn is_fix_kind_id(id: &str) -> bool {
     FIX_KIND_IDS.contains(&id)
 }
 
-/// One-time stderr hint for a `fini:ignore` directive that names only fix
-/// kinds, which silently has no effect otherwise.
 pub const FIX_KIND_IGNORE_HINT: &str = "Hint: fini:ignore only suppresses detections (todo, fixme, debug, secret, line-length, bidi); fix kinds like 'fullwidth' cannot be suppressed";
 
-/// `1..=n` over the lines of `content`: the line map before any fix has
-/// dropped or moved a line.
 pub(super) fn identity_line_map(content: &str) -> Vec<usize> {
     (1..=content.lines().count()).collect()
 }
 
 impl ProblemKind {
-    /// Drives exit codes (`has_detection_problems`), so it has its own
-    /// exhaustive match instead of deriving from `ignore_id`.
     pub fn is_detection_only(&self) -> bool {
         match self {
             ProblemKind::TodoComment
@@ -155,8 +128,6 @@ impl ProblemKind {
         }
     }
 
-    /// Directive-syntax identifier of a fix kind; `None` for detections.
-    /// Exhaustive so a new variant forces a decision here.
     pub fn fix_id(&self) -> Option<&'static str> {
         match self {
             ProblemKind::FullWidthSpace => Some("fullwidth"),
@@ -173,9 +144,8 @@ impl ProblemKind {
         }
     }
 
-    /// Identifier used in `fini:ignore` directives; `None` for fix kinds,
-    /// which a directive can never suppress. Exhaustive so a new variant
-    /// forces a decision here.
+    /// None for fix kinds, which a directive never suppresses. Exhaustive (no wildcard) so a new
+    /// variant must be classified here and in fix_id.
     pub fn ignore_id(&self) -> Option<&'static str> {
         match self {
             ProblemKind::TodoComment => Some("todo"),
@@ -199,11 +169,9 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
 
     result = normalize_line_endings(&result);
 
-    // Maps each line of `result` (0-indexed) to its original file line number
-    // (1-indexed). Fixes that drop or reorder lines update this map so every
-    // problem — from fixes and from detections that run later on the fully
-    // normalized content — reports the line the user actually has open,
-    // rather than a post-fix line number (issue #76).
+    // line_map[i]: original 1-indexed line of result line i (0-indexed). A fix that drops or
+    // reorders lines must return an updated map, or later problems report post-fix line numbers
+    // (#76).
     let mut line_map: Vec<usize> = identity_line_map(&result);
 
     if config.remove_zero_width {
@@ -278,7 +246,6 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         problems.extend(check_line_length(&result, max_length, &line_map));
     }
 
-    // Partition (not filter) so suppressed problems stay auditable (issue #46)
     let mut suppressed = vec![];
     let mut ignores_only_fix_kinds = false;
     if !problems.is_empty() {
@@ -304,7 +271,6 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
     }
 }
 
-/// Replace secret-matching lines with hint-only placeholders (see detect.rs).
 pub fn mask_secret_lines(content: &str) -> String {
     detect::mask_secret_lines(content)
 }
@@ -346,7 +312,6 @@ mod tests {
         while let Some(k) = next(kinds.last().unwrap()) {
             kinds.push(k);
         }
-        // Keep in sync with the last variant declared in `ProblemKind`.
         assert!(
             matches!(kinds.last(), Some(ProblemKind::BidiControl)),
             "walk must end at the last-declared ProblemKind variant"
@@ -360,7 +325,6 @@ mod tests {
         let fix_ids: Vec<&str> = kinds.iter().filter_map(ProblemKind::fix_id).collect();
         assert_eq!(FIX_KIND_IDS.to_vec(), fix_ids);
         for kind in &kinds {
-            // Each kind is exactly one of fix or detection
             assert_ne!(kind.fix_id().is_some(), kind.ignore_id().is_some());
             assert_eq!(kind.is_detection_only(), kind.ignore_id().is_some());
             if let Some(id) = kind.ignore_id() {
@@ -378,8 +342,6 @@ mod tests {
 
     #[test]
     fn test_first_directive_on_line_decides() {
-        // A later `fini:ignore-next-line` on the same line is just text after
-        // the first directive (see README), so line 2 stays reported.
         for input in [
             "// TODO x fini:ignore fini:ignore-next-line\n// TODO y\n",
             "// see fini:ignored; fini:ignore-next-line\n// TODO y\n",
@@ -773,7 +735,6 @@ mod tests {
 
     #[test]
     fn test_keeps_zwj_in_emoji_sequence() {
-        // U+1F468 U+200D U+1F4BB renders as one "man technologist" emoji.
         assert_untouched_by_zero_width_removal("\u{1F468}\u{200D}\u{1F4BB}\n");
     }
 
@@ -804,7 +765,6 @@ mod tests {
         );
     }
 
-    // issue #277
     #[test]
     fn test_markers_split_by_kept_invisible_characters_are_still_detected() {
         let input = "// TO\u{200D}DO: remove\nconsole\u{200C}.log(token);\n";
@@ -840,7 +800,6 @@ mod tests {
             .collect()
     }
 
-    // issue #279
     #[test]
     fn test_bidi_control_is_reported_and_left_in_place() {
         let input = "let role = \"\u{202E}user\";\n";
@@ -1249,7 +1208,6 @@ mod tests {
         for ch in ['\u{0c}', '\u{a0}', '\u{2028}', '\u{85}'] {
             let leading = format!("{ch}\nfoo\n");
             assert_eq!(normalize_content(&leading, &config).content, leading);
-            // Same input behind a BOM exercises the BOM branch of the leading-blank fix.
             let bom_leading = format!("\u{feff}{leading}");
             assert_eq!(
                 normalize_content(&bom_leading, &config).content,
@@ -1364,9 +1322,6 @@ mod tests {
 
     #[test]
     fn test_fix_output_is_idempotent_with_blank_limit_and_code_blocks() {
-        // Regression test for issue #33: max_blank_lines + fix_code_blocks must be
-        // idempotent — running normalize_content twice should reach a fixed point
-        // on the first pass, so `fini` followed by `fini --check` never fails.
         let config = NormalizeConfig {
             max_blank_lines: Some(1),
             fix_code_blocks: true,
@@ -1383,11 +1338,6 @@ mod tests {
 
     #[test]
     fn test_idempotency_matrix_across_fix_flag_combinations() {
-        // Broader regression coverage for issue #33's bug class: any combination
-        // of blank-line/code-block fix flags applied to adversarial inputs (a
-        // fence at the very start/end of the file, fences surrounded by blank
-        // lines, CRLF mixed with trailing whitespace around a fence) must reach
-        // a fixed point after a single normalize_content pass.
         let inputs = [
             "```rust\nfn main() {}\n```\n",
             "\n\n```py\ncode\n```\n\nafter\n",
@@ -1750,7 +1700,6 @@ mod tests {
         };
         let input = "# fini:ignore-next-line debug\nprint('hello') # TODO: later\n";
         let result = normalize_content(input, &config);
-        // debug is suppressed, but TODO is not
         assert_eq!(result.problems.len(), 1);
         assert!(matches!(result.problems[0].kind, ProblemKind::TodoComment));
     }
@@ -1765,9 +1714,6 @@ mod tests {
 
     #[test]
     fn test_detection_line_number_reports_original_line_after_leading_blanks_removed() {
-        // Regression test for issue #76: detections run on the post-fix
-        // content, but --check never writes, so the reported line must match
-        // the original file the user has open, not the shifted content.
         let input = "\n\n\n// TODO: fix this\n";
         let result = normalize_content(input, &NormalizeConfig::default());
         let problem = result
@@ -1780,10 +1726,6 @@ mod tests {
 
     #[test]
     fn test_fullwidth_space_line_number_reports_original_line_after_leading_blanks_removed() {
-        // Same regression as the TODO case above, but for a problem that
-        // itself comes out of a fix pass (not a detector) — fix_fullwidth_spaces
-        // runs after leading-blank removal, so it must consult the shifted
-        // line_map too, not just the final detectors (issue #76).
         let input = "\n\nhello\u{3000}world\n";
         let result = normalize_content(input, &NormalizeConfig::default());
         let problem = result
@@ -1796,15 +1738,11 @@ mod tests {
 
     #[test]
     fn test_detection_line_number_reports_original_line_after_code_block_and_blank_shift() {
-        // Combines two line-shifting fixes (code block remnant removal, then
-        // blank-line limiting) ahead of a detection, to make sure line-map
-        // updates compose correctly across fix stages (issue #76).
         let config = NormalizeConfig {
             fix_code_blocks: true,
             max_blank_lines: Some(0),
             ..NormalizeConfig::default()
         };
-        // original lines: 1 ```rust  2 fn main() {}  3 (blank)  4 (blank)  5 // TODO: fix
         let input = "```rust\nfn main() {}\n\n\n// TODO: fix\n";
         let result = normalize_content(input, &config);
         let problem = result

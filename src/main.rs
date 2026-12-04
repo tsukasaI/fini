@@ -12,11 +12,8 @@ use fini::{
     FIX_KIND_IGNORE_HINT,
 };
 
-/// Rust's runtime sets SIGPIPE to SIG_IGN at startup; restore the default
-/// disposition so a closed output pipe terminates the process (signal death,
-/// no panic) instead of surfacing as an `io::Error` on the next write
-/// (issue #98). Called before any other code runs, so no threads exist yet
-/// to race this call.
+/// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
+/// of surfacing as an io::Error (issue #98). Must run before any threads exist.
 #[cfg(unix)]
 fn reset_sigpipe_to_default() {
     // SAFETY: signal() with SIG_DFL/SIG_IGN sets a disposition, not a
@@ -158,14 +155,9 @@ fn main() -> ExitCode {
     let normalize =
         merge_normalize_config(&cli_options, toml_config.as_ref().map(|c| &c.normalize));
 
-    // A repo-local fini.toml can turn off secret detection for the very repo
-    // being scanned (issue #45). Allowed, but never silent — and --quiet must
-    // not hide it, since it's a security-posture downgrade the scanned target
-    // controls. merge_normalize_config's precedence is CLI > TOML > default(true),
-    // so the merged result can only be false here if TOML set it to false and
-    // the CLI didn't ask to disable it - checking the merge output instead of
-    // re-inspecting toml_config directly. This applies to --stdin too (issue
-    // #80 gave stdin a config file to disable it with in the first place).
+    // A repo-local fini.toml can disable secret detection for the repo being scanned (issue #45):
+    // allowed, but warned even under --quiet. Must stay above the --stdin return: stdin mode
+    // loads the same config.
     if !normalize.detect_secrets && !cli.no_detect_secrets {
         eprintln!("Warning: config file disables secret detection (detect_secrets = false)");
     }
@@ -191,7 +183,6 @@ fn main() -> ExitCode {
         OutputMode::Normal
     };
 
-    // Merge exclude patterns: CLI --exclude takes precedence, else TOML exclude
     let exclude_patterns = merge_exclude_patterns(
         &cli.exclude,
         toml_config.as_ref().and_then(|c| c.exclude.as_deref()),
@@ -243,8 +234,6 @@ fn handle_init() -> ExitCode {
 }
 
 fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
-    // Same gates as file mode (size, UTF-16 BOM, NUL, UTF-8). Empty input
-    // is not a skip here: it flows through as an empty document.
     let input = match read_gated(io::stdin().lock(), normalize.max_file_size) {
         Ok(Ok(input)) => input,
         Ok(Err(SkipReason::Empty)) => String::new(),
@@ -260,10 +249,7 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
 
     let result = normalize_content(&input, normalize);
 
-    // Suppressed secret and bidi-control detections keep an stderr audit
-    // trail in stdin mode too (issue #46)
     warn_suppressed_security_detections("stdin", &result.suppressed);
-    // Advisory only: --quiet silences it, unlike the audit trail above.
     if result.ignores_only_fix_kinds && !cli.quiet {
         eprintln!("{FIX_KIND_IGNORE_HINT}");
     }
@@ -300,14 +286,6 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Load fini.toml, if one applies.
-///
-/// `Ok(None)` means no config file was found (explicit `--config` unset, and
-/// none discovered upward) - defaults apply silently, as documented. Once a
-/// path is resolved (explicit or discovered), that file existing but failing
-/// to load - I/O error or TOML parse error, including a `deny_unknown_fields`
-/// rejection - is a hard failure: a typo'd key must never silently fall back
-/// to defaults (see README's exit-code table).
 fn load_configuration(
     explicit_path: &Option<PathBuf>,
     quiet: bool,
@@ -349,9 +327,8 @@ fn check_editorconfig_warnings() {
 }
 
 fn build_cli_options(cli: &Cli) -> CliNormalizeOptions {
-    // Only set options that were explicitly provided on CLI.
-    // Boolean flags in clap are always present (default false), so we
-    // treat false as "not set" for proper merging with config file.
+    // then_some(true), not Some(flag): an absent clap flag is false, and Some(false) would
+    // override the TOML value.
     CliNormalizeOptions {
         max_blank_lines: cli.max_blank_lines,
         keep_zero_width: cli.keep_zero_width.then_some(true),

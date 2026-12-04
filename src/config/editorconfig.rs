@@ -1,12 +1,9 @@
-//! .editorconfig parsing for migration assistance
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::file::find_file_upward;
 
-/// Relevant settings extracted from .editorconfig
 #[derive(Debug, Default)]
 pub struct EditorConfigSettings {
     pub trim_trailing_whitespace: Option<bool>,
@@ -14,14 +11,10 @@ pub struct EditorConfigSettings {
     pub end_of_line: Option<String>,
 }
 
-/// Find .editorconfig by searching upward from the given directory.
 pub fn find_editorconfig(start_dir: &Path) -> Option<PathBuf> {
     find_file_upward(start_dir, ".editorconfig", false)
 }
 
-/// Parse .editorconfig file and extract relevant settings.
-///
-/// Only parses the `[*]` section (global settings) for simplicity.
 pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
     let content = fs::read_to_string(path)?;
     let mut settings = EditorConfigSettings::default();
@@ -35,7 +28,6 @@ pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
         }
 
         if line.starts_with('[') && line.ends_with(']') {
-            // [*] applies to all files
             in_global_section = line == "[*]";
             continue;
         }
@@ -66,7 +58,6 @@ pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
     Ok(settings)
 }
 
-/// Check for conflicts between .editorconfig and fini's fixed behaviors.
 pub fn check_editorconfig_conflicts(settings: &EditorConfigSettings) -> Vec<String> {
     let mut warnings = Vec::new();
 

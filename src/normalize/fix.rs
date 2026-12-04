@@ -6,11 +6,7 @@ const FULLWIDTH_SPACE: char = '\u{3000}';
 // invisible as they are: emoji sequences, Persian and Indic spelling, and
 // mixed-direction text depend on them, so removing them changes what the
 // file says (issue #265).
-pub(super) const ZERO_WIDTH_CHARS: &[char] = &[
-    '\u{200B}', // Zero Width Space (ZWSP)
-    '\u{2060}', // Word Joiner
-    '\u{FEFF}', // Byte Order Mark (BOM) - removed except at file start
-];
+pub(super) const ZERO_WIDTH_CHARS: &[char] = &['\u{200B}', '\u{2060}', '\u{FEFF}'];
 
 pub(crate) fn normalize_line_endings(content: &str) -> String {
     content.replace("\r\n", "\n").replace('\r', "\n")
@@ -49,20 +45,11 @@ pub(super) fn remove_trailing_whitespace(content: &str) -> String {
         .join("\n")
 }
 
-/// Reproduces the fixer transforms that run *before* trailing-whitespace
-/// removal in the pipeline (zero-width-character removal, fullwidth-space
-/// conversion) on a single line, so a caller deciding "would trailing-
-/// whitespace removal change this line" sees what the fixer sees rather
-/// than the raw line (issue #94). `remove_zero_width` must match the
-/// config's own setting - zero-width removal is optional (`--keep-zero-width`
-/// / `remove_zero_width = false`), unlike fullwidth-space conversion, which
-/// always runs.
-///
-/// Steps that can drop a line entirely (code-fence removal, leading/
-/// consecutive-blank-line limits) are deliberately not reproduced here: this
-/// only answers "is this line's own trailing whitespace trimmable", not
-/// "does this line survive at all". A leading BOM is a line *prefix* and
-/// never affects a trailing-whitespace check, so it needs no special case.
+/// Not the raw line: zero-width removal and fullwidth conversion run before trailing-whitespace
+/// removal, so "would trimming change this line" must be asked of what the fixer sees (#94).
+/// remove_zero_width must match the config (removal is optional; fullwidth conversion always
+/// runs). Line-dropping fixes (code fences, blank-line limits) are deliberately not reproduced:
+/// this only asks whether the line's own trailing whitespace is trimmable.
 pub(crate) fn line_after_pre_trim_fixes(line: &str, remove_zero_width: bool) -> String {
     let without_zero_width: String = if remove_zero_width {
         line.chars()
@@ -84,7 +71,6 @@ fn is_blank_line(line: &str) -> bool {
         .all(|c| matches!(c, ' ' | '\t' | FULLWIDTH_SPACE))
 }
 
-// Callers must re-attach the BOM via `reattach_bom`.
 fn split_bom(content: &str) -> (&str, &str) {
     content.split_at(if content.starts_with('\u{FEFF}') {
         '\u{FEFF}'.len_utf8()
@@ -115,11 +101,6 @@ pub(super) fn normalize_eof_newline(content: &str) -> String {
     format!("{trimmed}\n")
 }
 
-/// `line_map[i]` gives the original file line number for line `i` (0-indexed)
-/// of `content`. Fixes that drop or reorder lines return an updated map
-/// alongside their result so downstream problems (from later fixes or
-/// detections) can report the real line the user has open, not the
-/// post-fix line (issue #76).
 pub(super) fn remove_leading_blank_lines(
     content: &str,
     line_map: &[usize],
@@ -264,7 +245,6 @@ pub(super) fn remove_zero_width_chars(content: &str, line_map: &[usize]) -> (Str
         result.push('\n');
     }
 
-    // Remove the trailing newline we added (EOF normalization handles this)
     if result.ends_with('\n') && !content.ends_with('\n') {
         result.pop();
     }
