@@ -153,6 +153,11 @@ Searches upward from current directory, stops at git root. Outside a
 git repository (no `.git` in any ancestor), only the current directory
 is checked.
 
+A discovered `fini.toml` that is a symlink, or anything else that is not a
+regular file, is skipped with a warning on stderr, and the search continues
+upward (to the git root) for a regular-file `fini.toml`. Pass it with
+`--config` to use it.
+
 ### .editorconfig
 
 fini reads `.editorconfig` and warns if settings conflict with its fixed behaviors (always trims whitespace, always LF, always adds final newline). Only the `[*]` section is read; a per-type section such as `[*.md]` is not.
@@ -271,7 +276,9 @@ A `TODO` or `FIXME` marker directly preceded by a letter, digit or `_` is part
 of a longer word (`AUTODO:`, `MY_TODO:`) and is not reported.
 
 Disabling secret detection via `fini.toml` (`detect_secrets = false`) prints a
-warning to stderr that `--quiet` does not suppress.
+warning to stderr that `--quiet` does not suppress. So does a `fini.toml` that
+sets `max_file_size` below the default, since larger files are then skipped
+without any detection and larger `--stdin` input is not checked.
 
 Directory scans skip hidden files by default (see Skipped below), including
 `.env` and `.github/workflows/*.yml`, two of the most common places a secret

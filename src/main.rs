@@ -9,7 +9,7 @@ use fini::{
     merge_normalize_config, normalize_content, parse_editorconfig, print_check_report_to,
     read_gated, run, safe_path_display, should_use_colors, warn_suppressed_security_detections,
     CliNormalizeOptions, Colors, Config, FiniToml, OutputContext, OutputMode, SkipReason,
-    FIX_KIND_IGNORE_HINT,
+    DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 
 /// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
@@ -166,6 +166,12 @@ fn main() -> ExitCode {
             "Warning: config file disables bidirectional control detection (detect_bidi = false)"
         );
     }
+    if cli.max_file_size.is_none() && normalize.max_file_size < DEFAULT_MAX_FILE_SIZE {
+        eprintln!(
+            "Warning: config file lowers max_file_size to {} bytes; larger input is not checked",
+            normalize.max_file_size
+        );
+    }
 
     if cli.stdin {
         return handle_stdin(&cli, &normalize);
@@ -290,14 +296,25 @@ fn load_configuration(
     explicit_path: &Option<PathBuf>,
     quiet: bool,
 ) -> Result<Option<FiniToml>, String> {
-    let config_path = explicit_path.clone().or_else(|| {
-        std::env::current_dir()
-            .ok()
-            .and_then(|d| find_config_file(&d))
-    });
-
-    let Some(p) = config_path else {
-        return Ok(None);
+    let p = match explicit_path {
+        Some(explicit) => explicit.clone(),
+        None => {
+            let Some(discovery) = std::env::current_dir().ok().map(|d| find_config_file(&d)) else {
+                return Ok(None);
+            };
+            // Only discovered paths are skipped, not --config, which the user chose. Warned even
+            // under --quiet, like the config warnings in main().
+            for skipped in &discovery.skipped {
+                eprintln!(
+                    "Warning: ignoring {}: not a regular file (a symlink?); pass it with --config to use it",
+                    safe_path_display(skipped)
+                );
+            }
+            let Some(found) = discovery.found else {
+                return Ok(None);
+            };
+            found
+        }
     };
 
     match load_config(&p) {

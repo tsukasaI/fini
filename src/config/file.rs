@@ -73,8 +73,42 @@ fn has_git_marker(start_dir: &Path) -> bool {
     start_dir.ancestors().any(|dir| dir.join(".git").exists())
 }
 
-pub fn find_config_file(start_dir: &Path) -> Option<PathBuf> {
-    find_file_upward(start_dir, "fini.toml", true)
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ConfigDiscovery {
+    /// The nearest `fini.toml` that is a regular file.
+    pub found: Option<PathBuf>,
+    /// Nearer `fini.toml` entries that exist but are not regular files, closest first.
+    pub skipped: Vec<PathBuf>,
+}
+
+/// Same bounds as `find_file_upward(.., true)`, but not built on it: that one stops at the first
+/// entry that exists, and `.editorconfig` discovery must keep that. Here a non-regular entry
+/// (symlink, dangling symlink, directory, FIFO) is recorded and the walk continues, so a
+/// `pkg/fini.toml -> ../fini.toml` does not hide the root config. Not followed: a discovered path
+/// comes from the scanned repository, and its symlink can point at any file outside the tree.
+pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
+    let bounded = has_git_marker(start_dir);
+    let mut skipped = Vec::new();
+    for dir in start_dir.ancestors() {
+        let path = dir.join("fini.toml");
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                return ConfigDiscovery {
+                    found: Some(path),
+                    skipped,
+                };
+            }
+            Ok(_) => skipped.push(path),
+            Err(_) => {}
+        }
+        if !bounded || dir.join(".git").exists() {
+            break;
+        }
+    }
+    ConfigDiscovery {
+        found: None,
+        skipped,
+    }
 }
 
 pub fn load_config(path: &Path) -> Result<FiniToml, ConfigError> {
@@ -96,7 +130,8 @@ mod tests {
         fs::write(&config_path, "[normalize]\n").unwrap();
 
         let found = find_config_file(dir.path());
-        assert_eq!(found, Some(config_path));
+        assert_eq!(found.found, Some(config_path));
+        assert!(found.skipped.is_empty());
     }
 
     #[test]
@@ -110,7 +145,7 @@ mod tests {
         fs::create_dir(&child).unwrap();
 
         let found = find_config_file(&child);
-        assert_eq!(found, Some(config_path));
+        assert_eq!(found.found, Some(config_path));
     }
 
     #[test]
@@ -124,7 +159,8 @@ mod tests {
 
         let found = find_config_file(&subdir);
         assert_eq!(
-            found, None,
+            found,
+            ConfigDiscovery::default(),
             "a fini.toml above the git root belongs to something else"
         );
     }
@@ -144,8 +180,82 @@ mod tests {
         let child = parent.join("child");
         fs::create_dir(&child).unwrap();
 
-        assert_eq!(find_config_file(&child), None);
-        assert_eq!(find_config_file(&parent), None);
+        assert_eq!(find_config_file(&child), ConfigDiscovery::default());
+        assert_eq!(find_config_file(&parent), ConfigDiscovery::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_issue_86_symlink_above_start_dir_is_not_reported() {
+        let grandparent = TempDir::new().unwrap();
+        assert!(
+            !has_git_marker(grandparent.path()),
+            "TMPDIR is inside a git repo; this test cannot run here"
+        );
+        let real = grandparent.path().join("real.toml");
+        fs::write(&real, "[normalize]\n").unwrap();
+        std::os::unix::fs::symlink(&real, grandparent.path().join("fini.toml")).unwrap();
+        let child = grandparent.path().join("child");
+        fs::create_dir(&child).unwrap();
+
+        assert_eq!(find_config_file(&child), ConfigDiscovery::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_find_config_skips_symlink_and_finds_parent_regular_file() {
+        let root = TempDir::new().unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        let root_config = root.path().join("fini.toml");
+        fs::write(&root_config, "[normalize]\n").unwrap();
+        let pkg = root.path().join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        let link = pkg.join("fini.toml");
+        std::os::unix::fs::symlink("../fini.toml", &link).unwrap();
+
+        let found = find_config_file(&pkg);
+        assert_eq!(found.found, Some(root_config));
+        assert_eq!(found.skipped, vec![link]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_find_config_reports_dangling_symlink_and_directory_as_skipped() {
+        let root = TempDir::new().unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        let pkg = root.path().join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        let dangling = pkg.join("fini.toml");
+        std::os::unix::fs::symlink(root.path().join("missing"), &dangling).unwrap();
+        let sub = pkg.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let directory = sub.join("fini.toml");
+        fs::create_dir(&directory).unwrap();
+
+        let found = find_config_file(&sub);
+        assert_eq!(found.found, None);
+        assert_eq!(found.skipped, vec![directory, dangling]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_find_config_outside_git_checks_only_start_dir() {
+        let grandparent = TempDir::new().unwrap();
+        assert!(
+            !has_git_marker(grandparent.path()),
+            "TMPDIR is inside a git repo; this test cannot run here"
+        );
+        let real = grandparent.path().join("real.toml");
+        fs::write(&real, "[normalize]\n").unwrap();
+        let child = grandparent.path().join("child");
+        fs::create_dir(&child).unwrap();
+        let link = child.join("fini.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        fs::write(grandparent.path().join("fini.toml"), "[normalize]\n").unwrap();
+
+        let found = find_config_file(&child);
+        assert_eq!(found.found, None, "the parent is out of bounds");
+        assert_eq!(found.skipped, vec![link]);
     }
 
     #[test]
@@ -163,7 +273,7 @@ mod tests {
         fs::write(&child_config, "[normalize]\nfix_code_blocks = true\n").unwrap();
 
         let found = find_config_file(&child);
-        assert_eq!(found, Some(child_config));
+        assert_eq!(found.found, Some(child_config));
     }
 
     #[test]
