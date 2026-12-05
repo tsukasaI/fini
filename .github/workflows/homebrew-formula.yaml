@@ -66,7 +66,9 @@ jobs:
               echo "::error::Missing release asset $tarball" >&2
               exit 1
             fi
-            gh attestation verify "$tarball" --repo "$GITHUB_REPOSITORY"
+            gh attestation verify "$tarball" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" \
+              --source-ref "refs/tags/$TAG"
           done
 
       - name: Regenerate formula

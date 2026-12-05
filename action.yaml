@@ -119,7 +119,11 @@ runs:
             echo "::error::verify-attestation=true but the gh CLI is not installed on this runner" >&2
             exit 1
           fi
-          if ! gh attestation verify "$TARBALL" --repo tsukasaI/fini; then
+          # Not --repo alone: that accepts an attestation from any workflow run in the repo, or an
+          # older release's tarball served under this tag.
+          if ! gh attestation verify "$TARBALL" --repo tsukasaI/fini \
+            --signer-workflow tsukasaI/fini/.github/workflows/release.yaml \
+            --source-ref "refs/tags/$VERSION"; then
             echo "::error::Build provenance verification failed for $TARBALL (version $VERSION). Releases before v0.4.0 have no attestation: bump 'version' to v0.4.0 or later, or set verify-attestation: 'false' to opt out." >&2
             exit 1
           fi
