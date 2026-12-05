@@ -334,8 +334,9 @@ input, honoring `--max-file-size` (and `max_file_size` in `fini.toml`). Since
 there is no file to skip, such input exits 2 with the reason on stderr and
 nothing on stdout. Empty input is still accepted. Without `--check`, detection
 problems (TODOs, secrets, bidi controls, ...) are listed on stderr under
-`Detected: stdin` (silenced by `--quiet`); stdout stays the normalized content
-and the exit code stays 0.
+`Detected: stdin` only when stderr is a terminal (editor filters merge stderr
+into the buffer they replace) and `--quiet` is not set; stdout stays the
+normalized content and the exit code stays 0.
 
 ## Claude Code Integration (optional)
 

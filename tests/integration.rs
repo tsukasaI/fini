@@ -2529,23 +2529,14 @@ fn run_stdin(args: &[&str], input: &[u8]) -> std::process::Output {
 }
 
 #[test]
-fn test_stdin_fix_mode_reports_detections_on_stderr() {
+fn test_stdin_fix_mode_with_piped_stderr_keeps_detections_out_of_the_stream() {
     let out = run_stdin(&[], b"// TODO: x\n");
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "// TODO: x\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("Detected: stdin") && stderr.contains("TODO comment at line 1"),
-        "detection report missing from stderr: {stderr:?}"
-    );
-
-    let quiet = run_stdin(&["--quiet"], b"// TODO: x\n");
-    assert_eq!(quiet.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&quiet.stdout), "// TODO: x\n");
-    let stderr = String::from_utf8_lossy(&quiet.stderr);
-    assert!(
         !stderr.contains("Detected"),
-        "--quiet must silence the report: {stderr:?}"
+        "editor filters merge piped stderr into the buffer: {stderr:?}"
     );
 }
 

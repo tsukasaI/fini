@@ -290,8 +290,10 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
     }
 
     // Fix mode exits 0 on detections, so this report is their only trace. Stderr, not stdout,
-    // which carries the normalized content only; best-effort like the check report.
-    if !cli.quiet && result.has_detection_problems() {
+    // which carries the normalized content only; best-effort like the check report. Not
+    // unconditional: editor filters (`:%!fini --stdin`, Emacs shell-command-on-region) merge
+    // stderr into the buffer they replace, so the report would be written into the user's file.
+    if !cli.quiet && io::stderr().is_terminal() && result.has_detection_problems() {
         let detections: Vec<_> = result
             .problems
             .iter()
