@@ -22,6 +22,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      attestations: read
     env:
       # Read from the environment in every step below, never interpolated
       # into a script: on workflow_dispatch the tag is typed by a person.
@@ -49,6 +50,24 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern 'fini-*.tar.gz' --pattern 'checksums.txt' \
             --dir /tmp/release-assets
+
+      # checksums.txt only proves the release agrees with itself: whoever can
+      # replace the tarballs can replace it too. The GitHub Action already
+      # verifies provenance; Homebrew was the one channel without it.
+      - name: Verify build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for target in x86_64-apple-darwin aarch64-apple-darwin \
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            tarball="/tmp/release-assets/fini-${target}.tar.gz"
+            if [ ! -f "$tarball" ]; then
+              echo "::error::Missing release asset $tarball" >&2
+              exit 1
+            fi
+            gh attestation verify "$tarball" --repo "$GITHUB_REPOSITORY"
+          done
 
       - name: Regenerate formula
         run: bash scripts/update-homebrew-formula.sh "${TAG#v}" /tmp/release-assets

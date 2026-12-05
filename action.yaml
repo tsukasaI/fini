@@ -50,14 +50,15 @@ runs:
             exit 1
           fi
         else
-          # Reject anything that isn't a version tag to keep this value safe
-          # to use in URLs and filenames downstream. Not a `case` glob:
-          # `v[0-9]*` also accepts `v1/../x`.
-          if [[ ! "$INPUT_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid version '$INPUT_VERSION' (expected vX.Y.Z or X.Y.Z)" >&2
-            exit 1
-          fi
           VERSION="v${INPUT_VERSION#v}"
+        fi
+        # Reject anything that isn't a version tag to keep this value safe
+        # to use in URLs and filenames downstream. Checked after both branches: the `latest`
+        # value is scraped from an API response, not typed by the caller. Not a `case` glob:
+        # `v[0-9]*` also accepts `v1/../x`.
+        if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Invalid version '$VERSION' (expected vX.Y.Z or X.Y.Z)" >&2
+          exit 1
         fi
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -143,8 +144,10 @@ runs:
         if [ -n "$FINI_FILES" ]; then
           read -ra FILES_ARR <<<"$FINI_FILES"
         fi
+        # `--` ends option parsing: a word from a changed-files list that starts with `-`
+        # (a file named `--no-detect-secrets`) must stay a path, not become a fini option.
         if [ "$FINI_CHECK" = "true" ]; then
-          fini --check "${FILES_ARR[@]}"
+          fini --check -- "${FILES_ARR[@]}"
         else
-          fini "${FILES_ARR[@]}"
+          fini -- "${FILES_ARR[@]}"
         fi
