@@ -594,6 +594,78 @@ fn test_discovered_config_symlink_is_ignored_with_a_warning() {
 
 #[cfg(unix)]
 #[test]
+fn test_discovery_skips_a_symlinked_config_and_uses_the_one_above() {
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join(".git")).unwrap();
+    fs::write(root.path().join("fini.toml"), "exclude = [\"keep.txt\"]\n").unwrap();
+    let pkg = root.path().join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    std::os::unix::fs::symlink("../fini.toml", pkg.join("fini.toml")).unwrap();
+    let file = pkg.join("keep.txt");
+    fs::write(&file, "a  \n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(&pkg)
+        .arg("--quiet")
+        .arg(".")
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Warning: ignoring") && stderr.contains("fini.toml"),
+        "missing warning for the symlink: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "a  \n",
+        "the root config's exclude must still apply: {stderr}"
+    );
+}
+
+#[test]
+fn test_directory_named_fini_toml_is_skipped_with_a_warning() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("fini.toml")).unwrap();
+    let file = dir.path().join("clean.txt");
+    fs::write(&file, "hello\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg("--quiet")
+        .arg("--check")
+        .arg(file.to_str().unwrap())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_dangling_fini_toml_symlink_is_warned_about() {
+    let dir = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("fini.toml")).unwrap();
+    let file = dir.path().join("clean.txt");
+    fs::write(&file, "hello\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg("--quiet")
+        .arg("--check")
+        .arg(file.to_str().unwrap())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_explicit_config_symlink_is_still_read() {
     let dir = TempDir::new().unwrap();
     let target = dir.path().join("real.toml");
@@ -2077,6 +2149,64 @@ fn test_config_lowering_max_file_size_warns_even_in_quiet_mode() {
         stderr.contains("config file lowers max_file_size to 0 bytes"),
         "missing security-posture warning: {stderr}"
     );
+}
+
+#[test]
+fn test_config_max_file_size_at_the_default_does_not_warn() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("fini.toml"),
+        "[normalize]\nmax_file_size = 10485760\n",
+    )
+    .unwrap();
+    let file = dir.path().join("clean.txt");
+    fs::write(&file, "hello\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg("--check")
+        .arg(file.to_str().unwrap())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("lowers max_file_size"), "stderr: {stderr}");
+}
+
+#[test]
+fn test_stdin_with_config_lowering_max_file_size_warns_on_stderr_only() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("fini.toml"),
+        "[normalize]\nmax_file_size = 100\n",
+    )
+    .unwrap();
+
+    let mut child = fini_cmd()
+        .current_dir(dir.path())
+        .arg("--stdin")
+        .arg("--quiet")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"hello  \n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .contains("config file lowers max_file_size to 100 bytes; larger input is not checked"),
+        "missing warning: {stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
 }
 
 #[test]

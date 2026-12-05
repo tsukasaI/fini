@@ -10,8 +10,8 @@ mod walker;
 pub use colors::{should_use_colors, Colors};
 pub use config::{
     check_editorconfig_conflicts, find_config_file, find_editorconfig, generate_init_file,
-    is_regular_file, load_config, merge_exclude_patterns, merge_normalize_config,
-    parse_editorconfig, CliNormalizeOptions, ConfigError, EditorConfigSettings, FiniToml,
+    load_config, merge_exclude_patterns, merge_normalize_config, parse_editorconfig,
+    CliNormalizeOptions, ConfigDiscovery, ConfigError, EditorConfigSettings, FiniToml,
     NormalizeSection,
 };
 pub use normalize::{
