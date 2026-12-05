@@ -332,7 +332,10 @@ and listed by `--verbose`.
 `--stdin` applies the same size, UTF-16, binary and non-UTF-8 gates to its
 input, honoring `--max-file-size` (and `max_file_size` in `fini.toml`). Since
 there is no file to skip, such input exits 2 with the reason on stderr and
-nothing on stdout. Empty input is still accepted.
+nothing on stdout. Empty input is still accepted. Without `--check`, detection
+problems (TODOs, secrets, bidi controls, ...) are listed on stderr under
+`Detected: stdin` (silenced by `--quiet`); stdout stays the normalized content
+and the exit code stays 0.
 
 ## Claude Code Integration (optional)
 

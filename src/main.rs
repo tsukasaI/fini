@@ -7,9 +7,9 @@ use fini::{
     check_editorconfig_conflicts, escape_line_breaks, escape_multiline_message, find_config_file,
     find_editorconfig, generate_init_file, load_config, merge_exclude_patterns,
     merge_normalize_config, normalize_content, parse_editorconfig, print_check_report_to,
-    read_gated, run, safe_path_display, should_use_colors, warn_suppressed_security_detections,
-    CliNormalizeOptions, Colors, Config, FiniToml, OutputContext, OutputMode, SkipReason,
-    DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
+    print_problems_to, read_gated, run, safe_path_display, should_use_colors,
+    warn_suppressed_security_detections, CliNormalizeOptions, Colors, Config, FiniToml,
+    OutputContext, OutputMode, SkipReason, DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 
 /// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
@@ -287,6 +287,20 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
     if let Err(e) = io::stdout().flush() {
         eprintln!("Error writing stdout: {e}");
         return ExitCode::from(2);
+    }
+
+    // Fix mode exits 0 on detections, so this report is their only trace. Stderr, not stdout,
+    // which carries the normalized content only; best-effort like the check report.
+    if !cli.quiet && result.has_detection_problems() {
+        let detections: Vec<_> = result
+            .problems
+            .iter()
+            .filter(|p| p.kind.is_detection_only())
+            .cloned()
+            .collect();
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "Detected: stdin");
+        let _ = print_problems_to(&mut stderr, &detections);
     }
 
     ExitCode::SUCCESS

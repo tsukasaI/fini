@@ -19,8 +19,9 @@ pub use normalize::{
     DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 pub use output::{
-    escape_line_breaks, escape_multiline_message, print_check_report_to, safe_path_display,
-    warn_suppressed_security_detections, Config, OutputContext, OutputMode, RunResult,
+    escape_line_breaks, escape_multiline_message, print_check_report_to, print_problems_to,
+    safe_path_display, warn_suppressed_security_detections, Config, OutputContext, OutputMode,
+    RunResult,
 };
 
 use walker::walk_paths;
