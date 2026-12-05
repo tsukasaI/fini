@@ -11,9 +11,18 @@ use std::path::Path;
 /// A raw line break would forge output lines: `--quiet`'s one-path-per-line contract, or a fake
 /// `Fixed: <other-file>` (issue #87).
 pub fn escape_line_breaks(s: &str) -> String {
-    escape_terminal_controls(s)
-        .replace('\r', "\\r")
-        .replace('\n', "\\n")
+    let mut out = String::with_capacity(s.len());
+    for c in escape_terminal_controls(s).chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push(c),
+            '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Lines after the first are indented: the text can hold newlines the input's author chose (toml
@@ -432,15 +441,22 @@ pub fn print_diff_to<W: Write>(
                     ChangeTag::Insert => '+',
                     ChangeTag::Equal => ' ',
                 };
-                write!(w, "{sign}{}", escape_terminal_controls(&change.to_string()))?;
+                let text = change.to_string();
+                // `similar` splits on a lone CR and adds no `\n` there; a raw CR would let the
+                // next line overwrite this one on a terminal.
+                match text.strip_suffix('\r') {
+                    Some(body) => writeln!(w, "{sign}{}\\r", escape_terminal_controls(body))?,
+                    None => write!(w, "{sign}{}", escape_terminal_controls(&text))?,
+                }
             }
         }
     }
     Ok(())
 }
 
-/// Other C0 controls pass through: none reaches past the current line, and `\t` / the
-/// line-ending `\n` must stay intact.
+/// Other C0 controls pass through (decided in #213): `\t` and the line-ending `\n` must stay
+/// intact. Paths get the rest escaped by `escape_line_breaks`; a diff line's lone CR is handled
+/// in `print_diff_to`.
 fn escape_terminal_controls(s: &str) -> Cow<'_, str> {
     let needs_escape = |c: char| c == '\u{1B}' || ('\u{80}'..='\u{9F}').contains(&c);
     if !s.contains(needs_escape) {
@@ -606,6 +622,33 @@ mod tests {
             "evil\\nFixed: other.txt"
         );
         assert_eq!(safe_path_display(Path::new("a\rb")), "a\\rb");
+    }
+
+    #[test]
+    fn test_safe_path_display_escapes_other_c0_and_line_separators() {
+        assert_eq!(
+            safe_path_display(Path::new("a\u{8}b\u{b}c\u{c}d\u{7f}e\u{2028}f\u{2029}g")),
+            "a\\x08b\\x0bc\\x0cd\\x7fe\\u{2028}f\\u{2029}g"
+        );
+        assert_eq!(safe_path_display(Path::new("a\tb")), "a\tb");
+    }
+
+    #[test]
+    fn test_print_diff_to_shows_lone_cr_line_endings_on_separate_lines() {
+        let mut out = Vec::new();
+        print_diff_to(&mut out, "f", "a\rb\r", "a\nb\n").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains('\r'), "raw CR leaked: {text:?}");
+        assert!(text.contains("-a\\r\n"), "{text:?}");
+        assert!(text.contains("-b\\r\n"), "{text:?}");
+    }
+
+    #[test]
+    fn test_print_diff_to_keeps_crlf_line_ending_as_is() {
+        let mut out = Vec::new();
+        print_diff_to(&mut out, "f", "a\r\n", "a\n").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("-a\r\n"), "{text:?}");
     }
 
     // issue #213

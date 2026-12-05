@@ -353,14 +353,20 @@ pub(super) fn mask_secret_lines(content: &str) -> String {
         } else {
             patterns.iter().find(|p| matches(&p.regex)).map(|p| p.hint)
         };
-        // The stripped text first: a marker split by an invisible character
-        // only shows there. The raw text is the fallback because stripping
-        // can also remove a marker's own whitespace (see `is_mask_ignorable`).
-        in_private_key = stripped
+        // Both views, and open wins: a marker split by an invisible character only
+        // shows in the stripped text, while stripping can also remove a marker's own
+        // whitespace (see `is_mask_ignorable`). Taking the first view that answers
+        // would let a closing END in one view hide a BEGIN in the other; opening
+        // wrongly only over-masks.
+        let from_stripped = stripped
             .as_deref()
-            .and_then(|s| private_key_open_after(s, false))
-            .or_else(|| private_key_open_after(text, in_private_key))
-            .unwrap_or(false);
+            .and_then(|s| private_key_open_after(s, false));
+        let from_raw = private_key_open_after(text, false);
+        in_private_key = match (from_stripped, from_raw) {
+            (Some(true), _) | (_, Some(true)) => true,
+            (Some(false), _) | (_, Some(false)) => false,
+            (None, None) => in_private_key,
+        };
 
         match hint {
             Some(hint) => {
@@ -894,6 +900,16 @@ mod tests {
         assert!(!masked.contains("FAKEBODY"), "{masked:?}");
         assert_eq!(masked.matches(MASKED_KEY_LINE).count(), 5, "{masked:?}");
         assert!(masked.ends_with("]\nafter\n"), "{masked:?}");
+    }
+
+    #[test]
+    fn test_mask_secret_lines_begin_split_by_vertical_tab_after_end_still_opens_block() {
+        let content = "-----END PRIVATE KEY----------BEGIN\x0bPRIVATE KEY-----\n\
+            MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n\
+            -----END PRIVATE KEY-----\nx\n";
+        let masked = mask_secret_lines(content);
+        assert!(!masked.contains("MIIEvQ"), "{masked:?}");
+        assert!(masked.ends_with("]\nx\n"), "{masked:?}");
     }
 
     #[test]
