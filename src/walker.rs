@@ -386,12 +386,15 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         // A repo-local .git/config could otherwise run an arbitrary
         // core.fsmonitor hook, or ls-files could block on an index lock;
         // this call is a read-only supplement to the walk, not something
-        // that should ever shell out further or wait on a lock.
+        // that should ever shell out further or wait on a lock. Likewise a
+        // partial-clone lazy fetch would run a fetch, and with it any
+        // repo-configured transport command.
         .args(["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor="])
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z"])
+        .args(["ls-files", "-z", "--recurse-submodules"])
         .output();
 
     let output = match output {

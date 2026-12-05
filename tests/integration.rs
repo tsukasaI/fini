@@ -2529,6 +2529,18 @@ fn run_stdin(args: &[&str], input: &[u8]) -> std::process::Output {
 }
 
 #[test]
+fn test_stdin_fix_mode_with_piped_stderr_keeps_detections_out_of_the_stream() {
+    let out = run_stdin(&[], b"// TODO: x\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "// TODO: x\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("Detected"),
+        "editor filters merge piped stderr into the buffer: {stderr:?}"
+    );
+}
+
+#[test]
 fn test_stdin_keeps_form_feed_and_nbsp_only_lines() {
     let out = run_stdin(&[], b"\x0c\nfoo\n");
     assert_eq!(out.stdout, b"\x0c\nfoo\n");
@@ -4114,6 +4126,124 @@ fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
     assert!(
         stdout.contains("ignored.txt") && stdout.contains("TODO"),
         "tracked-but-gitignored TODO not reported: {stdout:?} {stderr:?}"
+    );
+}
+
+const GIT_IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+
+// A superproject with submodule `sub` whose own .gitignore hides the tracked, force-added x.js.
+fn superproject_with_ignored_submodule_file() -> (TempDir, TempDir) {
+    let sub_src = TempDir::new().unwrap();
+    clean_git(sub_src.path(), &["init", "-q"]);
+    fs::write(sub_src.path().join(".gitignore"), "x.js\n").unwrap();
+    fs::write(sub_src.path().join("x.js"), "// TODO: in submodule\n").unwrap();
+    clean_git(sub_src.path(), &["add", ".gitignore"]);
+    clean_git(sub_src.path(), &["add", "-f", "x.js"]);
+    let mut commit = GIT_IDENT.to_vec();
+    commit.extend(["commit", "-q", "-m", "init"]);
+    clean_git(sub_src.path(), &commit);
+
+    let sup = TempDir::new().unwrap();
+    clean_git(sup.path(), &["init", "-q"]);
+    fs::write(sup.path().join("top.txt"), "top\n").unwrap();
+    clean_git(sup.path(), &["add", "top.txt"]);
+    let mut add = GIT_IDENT.to_vec();
+    add.extend([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        sub_src.path().to_str().unwrap(),
+        "sub",
+    ]);
+    clean_git(sup.path(), &add);
+    let mut commit = GIT_IDENT.to_vec();
+    commit.extend(["commit", "-q", "-m", "add sub"]);
+    clean_git(sup.path(), &commit);
+    (sup, sub_src)
+}
+
+#[test]
+fn test_issue_85_rescues_tracked_file_ignored_by_submodule_gitignore() {
+    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+
+    let output = fini_cmd().arg("--check").arg(sup.path()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
+    assert!(
+        stdout.contains("x.js") && stdout.contains("TODO"),
+        "tracked submodule file hidden by the submodule's .gitignore not reported: {stdout:?} {stderr:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_rescue_does_not_run_submodule_fsmonitor_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+    let scratch = TempDir::new().unwrap();
+    let marker = scratch.path().join("marker");
+    let hook = scratch.path().join("hook.sh");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    clean_git(
+        sup.path(),
+        &[
+            "config",
+            "-f",
+            ".git/modules/sub/config",
+            "core.fsmonitor",
+            hook.to_str().unwrap(),
+        ],
+    );
+
+    // Control: without the overrides git runs the hook, so an absent marker below means something.
+    clean_git(sup.path(), &["ls-files", "-z", "--recurse-submodules"]);
+    assert!(
+        marker.exists(),
+        "control: hook never ran, test proves nothing"
+    );
+    fs::remove_file(&marker).unwrap();
+
+    let output = fini_cmd().arg("--check").arg(sup.path()).output().unwrap();
+    assert!(output.status.code().is_some());
+    assert!(
+        !marker.exists(),
+        "submodule core.fsmonitor hook ran during the rescue"
+    );
+}
+
+#[test]
+fn test_rescue_survives_uninitialized_submodule() {
+    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+    let clone = TempDir::new().unwrap();
+    clean_git(
+        clone.path(),
+        &["clone", "-q", sup.path().to_str().unwrap(), "."],
+    );
+    assert!(!clone.path().join("sub").join(".git").exists());
+    fs::write(clone.path().join("ignored.txt"), "// TODO: top\n").unwrap();
+    fs::write(clone.path().join(".gitignore"), "ignored.txt\n").unwrap();
+    clean_git(clone.path(), &["add", "-f", "ignored.txt"]);
+
+    let output = fini_cmd()
+        .arg("--check")
+        .arg(clone.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
+    assert!(
+        stdout.contains("ignored.txt") && !stderr.contains("git ls-files"),
+        "rescue failed with an uninitialized submodule: {stdout:?} {stderr:?}"
     );
 }
 
