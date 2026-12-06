@@ -38,13 +38,13 @@ static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The last marker on the line decides: BEGIN ... END on one line (a JSON string) leaves no
 /// block open, END ... BEGIN (two key files joined without a newline) opens the next.
-fn private_key_open_after(text: &str, was_open: bool) -> Option<bool> {
+fn private_key_open_after(text: &str) -> Option<bool> {
     let last_start = |regex: &Regex| regex.find_iter(text).last().map(|m| m.start());
     match (last_start(&PRIVATE_KEY_BEGIN), last_start(&PRIVATE_KEY_END)) {
         (Some(begin), Some(end)) => Some(begin > end),
         (Some(_), None) => Some(true),
         (None, Some(_)) => Some(false),
-        (None, None) => was_open.then_some(true),
+        (None, None) => None,
     }
 }
 
@@ -358,10 +358,8 @@ pub(super) fn mask_secret_lines(content: &str) -> String {
         // whitespace (see `is_mask_ignorable`). Taking the first view that answers
         // would let a closing END in one view hide a BEGIN in the other; opening
         // wrongly only over-masks.
-        let from_stripped = stripped
-            .as_deref()
-            .and_then(|s| private_key_open_after(s, false));
-        let from_raw = private_key_open_after(text, false);
+        let from_stripped = stripped.as_deref().and_then(private_key_open_after);
+        let from_raw = private_key_open_after(text);
         in_private_key = match (from_stripped, from_raw) {
             (Some(true), _) | (_, Some(true)) => true,
             (Some(false), _) | (_, Some(false)) => false,

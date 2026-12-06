@@ -4088,6 +4088,8 @@ fn clean_git(dir: &Path, args: &[&str]) {
     for var in INHERITED_GIT_ENV {
         cmd.env_remove(var);
     }
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     let out = cmd.arg("-C").arg(dir).args(args).output().unwrap();
     assert!(
         out.status.success(),
