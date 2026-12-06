@@ -255,7 +255,10 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
 
     let result = normalize_content(&input, normalize);
 
-    warn_suppressed_security_detections("stdin", &result.suppressed);
+    if let Err(e) = warn_suppressed_security_detections("stdin", &result.suppressed) {
+        eprintln!("Error: {e}");
+        return ExitCode::from(2);
+    }
     if result.ignores_only_fix_kinds && !cli.quiet {
         eprintln!("{FIX_KIND_IGNORE_HINT}");
     }
@@ -283,8 +286,8 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    print!("{}", result.content);
-    if let Err(e) = io::stdout().flush() {
+    let mut stdout = io::stdout().lock();
+    if let Err(e) = write!(stdout, "{}", result.content).and_then(|()| stdout.flush()) {
         eprintln!("Error writing stdout: {e}");
         return ExitCode::from(2);
     }

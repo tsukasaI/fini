@@ -133,7 +133,7 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     result.excluded_arguments = walked.excluded_arguments.len();
     if ctx.verbose {
         for argument in &walked.excluded_arguments {
-            output::print_skipped(argument, "excluded", ctx);
+            output::print_skipped(argument, "excluded", ctx).map_err(stdout_write_error)?;
         }
     }
 
@@ -177,7 +177,7 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
             .collect();
 
         for (path, outcome) in &outcomes {
-            apply_outcome(path, outcome, config, ctx, &mut result, &mut fix_kind_hint);
+            apply_outcome(path, outcome, config, ctx, &mut result, &mut fix_kind_hint)?;
         }
     }
 
@@ -191,7 +191,7 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
         }
     }
 
-    output::print_summary(&result, config, ctx);
+    output::print_summary(&result, config, ctx).map_err(stdout_write_error)?;
 
     Ok(result)
 }
@@ -203,26 +203,26 @@ fn apply_outcome(
     ctx: &OutputContext,
     result: &mut RunResult,
     fix_kind_hint: &mut FixKindHintSource,
-) {
+) -> io::Result<()> {
     match outcome {
         FileOutcome::Skipped { reason } => {
             if reason.counts_as_skipped() {
                 result.skipped += 1;
             }
             if ctx.verbose {
-                output::print_skipped(path, reason.label(), ctx);
+                output::print_skipped(path, reason.label(), ctx).map_err(stdout_write_error)?;
             }
         }
         FileOutcome::Clean {
             suppressed,
             ignores_only_fix_kinds,
         } => {
-            record_suppressed(path, suppressed, result);
+            record_suppressed(path, suppressed, result)?;
             if *ignores_only_fix_kinds {
                 fix_kind_hint.note(path);
             }
             if ctx.verbose {
-                output::print_checked(path, ctx);
+                output::print_checked(path, ctx).map_err(stdout_write_error)?;
             }
         }
         FileOutcome::Changed {
@@ -231,7 +231,7 @@ fn apply_outcome(
             modified,
             len,
         } => {
-            record_suppressed(path, &normalize_result.suppressed, result);
+            record_suppressed(path, &normalize_result.suppressed, result)?;
             if normalize_result.ignores_only_fix_kinds {
                 fix_kind_hint.note(path);
             }
@@ -250,15 +250,16 @@ fn apply_outcome(
                     normalize_result,
                     ctx,
                     config.normalize.remove_zero_width,
-                );
-                return;
+                )
+                .map_err(stdout_write_error)?;
+                return Ok(());
             }
             if normalize_result.has_changes() {
                 if config.should_write() {
                     if let Err(e) = write_atomic(path, &normalize_result.content, *modified, *len) {
                         eprintln!("Error writing {}: {e}", output::safe_path_display(path));
                         result.errors += 1;
-                        return;
+                        return Ok(());
                     }
                 }
                 // Counted even when not written (--diff); print_summary words it accordingly.
@@ -270,13 +271,19 @@ fn apply_outcome(
                 normalize_result,
                 ctx,
                 config.normalize.remove_zero_width,
-            );
+            )
+            .map_err(stdout_write_error)?;
         }
         FileOutcome::Error(e) => {
             eprintln!("Error processing {}: {e}", output::safe_path_display(path));
             result.errors += 1;
         }
     }
+    Ok(())
+}
+
+fn stdout_write_error(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("failed to write to stdout: {e}"))
 }
 
 pub fn read_gated(
@@ -375,10 +382,15 @@ fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome 
     }
 }
 
-fn record_suppressed(path: &Path, suppressed: &[Problem], result: &mut RunResult) {
+fn record_suppressed(
+    path: &Path,
+    suppressed: &[Problem],
+    result: &mut RunResult,
+) -> io::Result<()> {
     result.suppressed += suppressed.len();
     result.suppressed_secrets +=
-        output::warn_suppressed_security_detections(&output::safe_path_display(path), suppressed);
+        output::warn_suppressed_security_detections(&output::safe_path_display(path), suppressed)?;
+    Ok(())
 }
 
 /// Not fs::write: temp file + fsync + rename, so a crash mid-write never truncates the original

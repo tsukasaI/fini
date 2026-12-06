@@ -119,16 +119,14 @@ pub fn print_check_result(
     result: &NormalizeResult,
     ctx: &OutputContext,
     remove_zero_width: bool,
-) {
+) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
     if ctx.mode == OutputMode::Quiet {
-        println!("{}", safe_path_display(path));
-        return;
+        return writeln!(stdout, "{}", safe_path_display(path));
     }
 
-    let stdout = io::stdout();
-    // Panicking on a failed stdout write matches println!'s historical behavior
     print_check_report_to(
-        &mut stdout.lock(),
+        &mut stdout,
         &safe_path_display(path),
         original,
         result,
@@ -136,7 +134,6 @@ pub fn print_check_result(
         &ctx.colors,
         remove_zero_width,
     )
-    .expect("failed to write to stdout");
 }
 
 /// `label` must already be safe to print as a line (see `safe_path_display`).
@@ -270,21 +267,21 @@ pub fn print_fix_result(
     result: &NormalizeResult,
     ctx: &OutputContext,
     remove_zero_width: bool,
-) {
+) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
     match ctx.mode {
-        OutputMode::Quiet => println!("{}", safe_path_display(path)),
+        OutputMode::Quiet => writeln!(stdout, "{}", safe_path_display(path))?,
         OutputMode::Diff => {
             let (orig, new) = masked_pair(original, &result.content);
             if orig != new {
-                print_diff(&safe_path_display(path), &orig, &new);
+                print_diff_to(&mut stdout, &safe_path_display(path), &orig, &new)?;
                 if masked_diff_hides_changes(original, &result.content, &orig, &new) {
                     print_change_summary_to(
-                        &mut io::stdout().lock(),
+                        &mut stdout,
                         original,
                         &result.content,
                         remove_zero_width,
-                    )
-                    .expect("failed to write to stdout");
+                    )?;
                 }
             } else {
                 // No diff header to attach the problem list to; named even with no problems
@@ -294,26 +291,24 @@ pub fn print_fix_result(
                 } else {
                     (ctx.colors.warning, "Detected:")
                 };
-                println!(
+                writeln!(
+                    stdout,
                     "{}{}{} {}",
                     color,
                     label,
                     ctx.colors.reset(),
                     safe_path_display(path)
-                );
+                )?;
                 if result.has_changes() {
                     print_change_summary_to(
-                        &mut io::stdout().lock(),
+                        &mut stdout,
                         original,
                         &result.content,
                         remove_zero_width,
-                    )
-                    .expect("failed to write to stdout");
+                    )?;
                 }
             }
-            let stdout = io::stdout();
-            print_problems_to(&mut stdout.lock(), &result.problems)
-                .expect("failed to write to stdout");
+            print_problems_to(&mut stdout, &result.problems)?;
         }
         OutputMode::Normal => {
             for problem in result
@@ -321,29 +316,32 @@ pub fn print_fix_result(
                 .iter()
                 .filter(|p| matches!(p.kind, ProblemKind::FullWidthSpace))
             {
-                println!(
+                writeln!(
+                    stdout,
                     "{}Warning:{} {}:{} full-width space",
                     ctx.colors.warning,
                     ctx.colors.reset(),
                     safe_path_display(path),
                     problem.line
-                );
+                )?;
             }
 
             if result.has_changes() {
-                println!(
+                writeln!(
+                    stdout,
                     "{}Fixed:{} {}",
                     ctx.colors.success,
                     ctx.colors.reset(),
                     safe_path_display(path)
-                );
+                )?;
             } else {
-                println!(
+                writeln!(
+                    stdout,
                     "{}Detected:{} {}",
                     ctx.colors.warning,
                     ctx.colors.reset(),
                     safe_path_display(path)
-                );
+                )?;
             }
 
             // Detection-only problems never change result.content, so a rewritten file must still
@@ -355,67 +353,78 @@ pub fn print_fix_result(
                 .cloned()
                 .collect();
             if !detections.is_empty() {
-                let stdout = io::stdout();
-                print_problems_to(&mut stdout.lock(), &detections)
-                    .expect("failed to write to stdout");
+                print_problems_to(&mut stdout, &detections)?;
             }
         }
     }
+    Ok(())
 }
 
 /// Printed even under --quiet: a `fini:ignore` that hides a secret must stay reviewable
 /// (issue #46). Returns how many of the suppressed detections were secrets; `label` must already
 /// be safe to print as a line.
-pub fn warn_suppressed_security_detections(label: &str, suppressed: &[Problem]) -> usize {
+pub fn warn_suppressed_security_detections(
+    label: &str,
+    suppressed: &[Problem],
+) -> io::Result<usize> {
     let mut secrets = 0;
+    let mut stderr = io::stderr().lock();
     for problem in suppressed {
         match &problem.kind {
             ProblemKind::SecretPattern { hint } => {
                 secrets += 1;
-                eprintln!(
+                writeln!(
+                    stderr,
                     "Warning: {}:{} potential secret ({hint}) suppressed by fini:ignore",
                     label, problem.line
-                );
+                )
+                .map_err(|e| audit_write_error(&e))?;
             }
             ProblemKind::BidiControl => {
-                eprintln!(
+                writeln!(
+                    stderr,
                     "Warning: {}:{} bidirectional control character suppressed by fini:ignore",
                     label, problem.line
-                );
+                )
+                .map_err(|e| audit_write_error(&e))?;
             }
             _ => {}
         }
     }
-    secrets
+    Ok(secrets)
 }
 
-pub fn print_checked(path: &Path, ctx: &OutputContext) {
-    println!(
+fn audit_write_error(e: &io::Error) -> io::Error {
+    io::Error::new(
+        e.kind(),
+        format!("failed to write suppressed-secret audit to stderr: {e}"),
+    )
+}
+
+pub fn print_checked(path: &Path, ctx: &OutputContext) -> io::Result<()> {
+    writeln!(
+        io::stdout().lock(),
         "{}Checked:{} {}",
         ctx.colors.info,
         ctx.colors.reset(),
         safe_path_display(path)
-    );
+    )
 }
 
-pub fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) {
-    println!(
+pub fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) -> io::Result<()> {
+    writeln!(
+        io::stdout().lock(),
         "{}Skipping {}: {}{}",
         ctx.colors.info,
         reason,
         ctx.colors.reset(),
         safe_path_display(path)
-    );
+    )
 }
 
 /// Unconditional: masking does not depend on whether secret detection is enabled (issue #93).
 fn masked_pair(original: &str, content: &str) -> (String, String) {
     (mask_secret_lines(original), mask_secret_lines(content))
-}
-
-pub fn print_diff(label: &str, original: &str, content: &str) {
-    let mut stdout = io::stdout().lock();
-    print_diff_to(&mut stdout, label, original, content).expect("failed to write diff to stdout");
 }
 
 pub fn print_diff_to<W: Write>(
@@ -500,9 +509,9 @@ fn masked_diff_hides_changes(
     })
 }
 
-pub fn print_summary(result: &RunResult, config: &Config, ctx: &OutputContext) {
+pub fn print_summary(result: &RunResult, config: &Config, ctx: &OutputContext) -> io::Result<()> {
     if ctx.mode == OutputMode::Quiet {
-        return;
+        return Ok(());
     }
 
     let colored = |color: &str, text: String| format!("{color}{text}{}", ctx.colors.reset());
@@ -572,9 +581,11 @@ pub fn print_summary(result: &RunResult, config: &Config, ctx: &OutputContext) {
     }
 
     if !parts.is_empty() {
-        println!();
-        println!("{}", parts.join(", "));
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout)?;
+        writeln!(stdout, "{}", parts.join(", "))?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
