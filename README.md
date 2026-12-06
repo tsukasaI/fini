@@ -421,17 +421,15 @@ cargo clippy --all-targets --locked -- -D warnings    # Lints, as CI runs them
 
 ### Pre-commit Hooks
 
-This project uses [prek](https://github.com/j178/prek) for pre-commit hooks.
+This project uses [lefthook](https://github.com/evilmartians/lefthook) for pre-commit hooks.
+The `fini` job runs the `fini` on your `PATH` (see Installation), not the working tree's build.
 
 ```bash
-# Install prek
-cargo install prek
-
 # Install git hooks
-prek install
+lefthook install
 
 # Run hooks manually
-prek run --all-files
+lefthook run pre-commit --all-files
 ```
 
 ## License
