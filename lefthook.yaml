@@ -1,0 +1,17 @@
+min_version: 1.10.2
+
+pre-commit:
+  jobs:
+    - name: fini
+      # The installed release, not `cargo run`: a fix routine broken in the change being
+      # committed would otherwise rewrite the staged files. Fix mode exits 0 on detections.
+      run: fini {staged_files}
+      stage_fixed: true
+
+    - name: rust-format
+      glob: "*.rs"
+      run: cargo fmt -- --check
+
+    - name: rust-lint
+      glob: "{*.rs,Cargo.toml,Cargo.lock}"
+      run: cargo clippy --all-targets --locked -- -D warnings
