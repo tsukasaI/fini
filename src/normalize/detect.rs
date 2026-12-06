@@ -389,6 +389,7 @@ pub(super) fn check_line_length(
     max_length: usize,
     line_map: &[usize],
 ) -> Vec<Problem> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     content
         .lines()
         .enumerate()

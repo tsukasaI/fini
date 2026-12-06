@@ -1463,6 +1463,39 @@ mod tests {
     }
 
     #[test]
+    fn test_line_length_excludes_leading_bom() {
+        let config = NormalizeConfig {
+            max_line_length: Some(10),
+            ..NormalizeConfig::default()
+        };
+        let at_limit = normalize_content("\u{FEFF}aaaaaaaaaa\n", &config);
+        assert!(
+            !at_limit
+                .problems
+                .iter()
+                .any(|p| matches!(p.kind, ProblemKind::LongLine { .. })),
+            "a BOM is an encoding mark, not line content: {:?}",
+            at_limit.problems
+        );
+
+        let over_limit = normalize_content("\u{FEFF}aaaaaaaaaaa\n", &config);
+        let long_lines: Vec<_> = over_limit
+            .problems
+            .iter()
+            .filter(|p| matches!(p.kind, ProblemKind::LongLine { .. }))
+            .collect();
+        assert_eq!(long_lines.len(), 1, "11 visible chars exceed the limit");
+        assert_eq!(long_lines[0].line, 1);
+        assert!(matches!(
+            long_lines[0].kind,
+            ProblemKind::LongLine {
+                length: 11,
+                limit: 10
+            }
+        ));
+    }
+
+    #[test]
     fn test_line_length_disabled_by_default() {
         let input = format!("{}\n", "a".repeat(200));
         let result = normalize_content(&input, &NormalizeConfig::default());
