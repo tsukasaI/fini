@@ -220,7 +220,13 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             // Can embed a user-supplied --exclude pattern (issue #87).
-            eprintln!("Error: {}", escape_line_breaks(&e.to_string()));
+            // Best-effort: the failure being reported may be an unwritable stderr, and eprintln!
+            // would panic on it (exit 101).
+            let _ = writeln!(
+                io::stderr(),
+                "Error: {}",
+                escape_line_breaks(&e.to_string())
+            );
             ExitCode::from(2)
         }
     }
@@ -256,7 +262,7 @@ fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
     let result = normalize_content(&input, normalize);
 
     if let Err(e) = warn_suppressed_security_detections("stdin", &result.suppressed) {
-        eprintln!("Error: {e}");
+        let _ = writeln!(io::stderr(), "Error: {e}");
         return ExitCode::from(2);
     }
     if result.ignores_only_fix_kinds && !cli.quiet {
