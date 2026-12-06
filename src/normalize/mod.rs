@@ -113,19 +113,7 @@ pub(super) fn identity_line_map(content: &str) -> Vec<usize> {
 
 impl ProblemKind {
     pub fn is_detection_only(&self) -> bool {
-        match self {
-            ProblemKind::TodoComment
-            | ProblemKind::FixmeComment
-            | ProblemKind::DebugCode { .. }
-            | ProblemKind::SecretPattern { .. }
-            | ProblemKind::LongLine { .. }
-            | ProblemKind::BidiControl => true,
-            ProblemKind::FullWidthSpace
-            | ProblemKind::LeadingBlankLines { .. }
-            | ProblemKind::ZeroWidthCharacter
-            | ProblemKind::ExcessiveBlankLines { .. }
-            | ProblemKind::CodeBlockRemnant => false,
-        }
+        self.ignore_id().is_some()
     }
 
     pub fn fix_id(&self) -> Option<&'static str> {
@@ -145,7 +133,7 @@ impl ProblemKind {
     }
 
     /// None for fix kinds, which a directive never suppresses. Exhaustive (no wildcard) so a new
-    /// variant must be classified here and in fix_id.
+    /// variant must be classified here and in fix_id; `is_detection_only` derives from this.
     pub fn ignore_id(&self) -> Option<&'static str> {
         match self {
             ProblemKind::TodoComment => Some("todo"),
@@ -326,7 +314,6 @@ mod tests {
         assert_eq!(FIX_KIND_IDS.to_vec(), fix_ids);
         for kind in &kinds {
             assert_ne!(kind.fix_id().is_some(), kind.ignore_id().is_some());
-            assert_eq!(kind.is_detection_only(), kind.ignore_id().is_some());
             if let Some(id) = kind.ignore_id() {
                 assert!(!is_fix_kind_id(id), "{id}");
                 assert!(FIX_KIND_IGNORE_HINT.contains(id), "hint omits {id}");

@@ -2,8 +2,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::file::find_file_upward;
-
 #[derive(Debug, Default)]
 pub struct EditorConfigSettings {
     pub trim_trailing_whitespace: Option<bool>,
@@ -12,7 +10,10 @@ pub struct EditorConfigSettings {
 }
 
 pub fn find_editorconfig(start_dir: &Path) -> Option<PathBuf> {
-    find_file_upward(start_dir, ".editorconfig", false)
+    start_dir
+        .ancestors()
+        .map(|dir| dir.join(".editorconfig"))
+        .find(|path| path.exists())
 }
 
 pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {

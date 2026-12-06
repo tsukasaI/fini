@@ -41,34 +41,10 @@ impl From<toml::de::Error> for ConfigError {
     }
 }
 
-/// With `stop_at_git_root`, outside a git repo only `start_dir` itself is checked: nothing would
-/// bound the upward walk (issue #86).
-pub fn find_file_upward(
-    start_dir: &Path,
-    filename: &str,
-    stop_at_git_root: bool,
-) -> Option<PathBuf> {
-    if stop_at_git_root && !has_git_marker(start_dir) {
-        let file_path = start_dir.join(filename);
-        return file_path.exists().then_some(file_path);
-    }
-
-    for dir in start_dir.ancestors() {
-        let file_path = dir.join(filename);
-        if file_path.exists() {
-            return Some(file_path);
-        }
-
-        if stop_at_git_root && dir.join(".git").exists() {
-            return None;
-        }
-    }
-    None
-}
-
-// Must agree with the walk above, which stops at any existing `.git` entry (a directory, even
-// empty, or a worktree/submodule file). Not walker::has_real_git_repo: that requires `.git/HEAD`
-// or a `.git` file, so an empty `.git` directory, where discovery must stop, would not count.
+// Must agree with the walk in `find_config_file`, which stops at any existing `.git` entry (a
+// directory, even empty, or a worktree/submodule file). Not walker::has_real_git_repo: that
+// requires `.git/HEAD` or a `.git` file, so an empty `.git` directory, where discovery must stop,
+// would not count.
 fn has_git_marker(start_dir: &Path) -> bool {
     start_dir.ancestors().any(|dir| dir.join(".git").exists())
 }
@@ -81,11 +57,11 @@ pub struct ConfigDiscovery {
     pub skipped: Vec<PathBuf>,
 }
 
-/// Same bounds as `find_file_upward(.., true)`, but not built on it: that one stops at the first
-/// entry that exists, and `.editorconfig` discovery must keep that. Here a non-regular entry
-/// (symlink, dangling symlink, directory, FIFO) is recorded and the walk continues, so a
-/// `pkg/fini.toml -> ../fini.toml` does not hide the root config. Not followed: a discovered path
-/// comes from the scanned repository, and its symlink can point at any file outside the tree.
+/// Outside a git repo only `start_dir` itself is checked: nothing would bound the upward walk
+/// (issue #86). A non-regular entry (symlink, dangling symlink, directory, FIFO) is recorded and
+/// the walk continues, so a `pkg/fini.toml -> ../fini.toml` does not hide the root config. Not
+/// followed: a discovered path comes from the scanned repository, and its symlink can point at
+/// any file outside the tree.
 pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
     let bounded = has_git_marker(start_dir);
     let mut skipped = Vec::new();
