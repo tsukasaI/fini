@@ -146,8 +146,30 @@ pub fn print_check_report_to<W: Write>(
     colors: &Colors,
     remove_zero_width: bool,
 ) -> io::Result<()> {
-    // A diff that masking collapses to identical text takes the else branch too, so the problem
-    // list below still gets a label (issue #104).
+    let fallback_header = format!("{}Error:{} {}", colors.error, colors.reset(), label);
+    print_diff_or_header_to(
+        w,
+        label,
+        original,
+        result,
+        show_diff,
+        &fallback_header,
+        remove_zero_width,
+    )?;
+    print_problems_to(w, &result.problems)
+}
+
+// A diff that masking collapses to identical text takes the fallback branch too, so the problem
+// list the caller prints next still gets a label (issue #104).
+fn print_diff_or_header_to<W: Write>(
+    w: &mut W,
+    label: &str,
+    original: &str,
+    result: &NormalizeResult,
+    show_diff: bool,
+    fallback_header: &str,
+    remove_zero_width: bool,
+) -> io::Result<()> {
     let masked_diff = show_diff
         .then(|| masked_pair(original, &result.content))
         .filter(|(orig, new)| orig != new);
@@ -158,14 +180,13 @@ pub fn print_check_report_to<W: Write>(
             print_change_summary_to(w, original, &result.content, remove_zero_width)?;
         }
     } else {
-        writeln!(w, "{}Error:{} {}", colors.error, colors.reset(), label)?;
+        writeln!(w, "{fallback_header}")?;
 
         if result.has_changes() {
             print_change_summary_to(w, original, &result.content, remove_zero_width)?;
         }
     }
-
-    print_problems_to(w, &result.problems)
+    Ok(())
 }
 
 /// Line-ending, EOF-newline and trailing-whitespace fixes have no `ProblemKind`, so these
@@ -272,42 +293,24 @@ pub fn print_fix_result(
     match ctx.mode {
         OutputMode::Quiet => writeln!(stdout, "{}", safe_path_display(path))?,
         OutputMode::Diff => {
-            let (orig, new) = masked_pair(original, &result.content);
-            if orig != new {
-                print_diff_to(&mut stdout, &safe_path_display(path), &orig, &new)?;
-                if masked_diff_hides_changes(original, &result.content, &orig, &new) {
-                    print_change_summary_to(
-                        &mut stdout,
-                        original,
-                        &result.content,
-                        remove_zero_width,
-                    )?;
-                }
+            // Named even with no problems (issues #104, #185).
+            let (color, label) = if result.has_changes() {
+                (ctx.colors.success, "Would fix:")
             } else {
-                // No diff header to attach the problem list to; named even with no problems
-                // (issues #104, #185).
-                let (color, label) = if result.has_changes() {
-                    (ctx.colors.success, "Would fix:")
-                } else {
-                    (ctx.colors.warning, "Detected:")
-                };
-                writeln!(
-                    stdout,
-                    "{}{}{} {}",
-                    color,
-                    label,
-                    ctx.colors.reset(),
-                    safe_path_display(path)
-                )?;
-                if result.has_changes() {
-                    print_change_summary_to(
-                        &mut stdout,
-                        original,
-                        &result.content,
-                        remove_zero_width,
-                    )?;
-                }
-            }
+                (ctx.colors.warning, "Detected:")
+            };
+            let display_path = safe_path_display(path);
+            let fallback_header =
+                format!("{}{}{} {}", color, label, ctx.colors.reset(), display_path);
+            print_diff_or_header_to(
+                &mut stdout,
+                &display_path,
+                original,
+                result,
+                true,
+                &fallback_header,
+                remove_zero_width,
+            )?;
             print_problems_to(&mut stdout, &result.problems)?;
         }
         OutputMode::Normal => {
