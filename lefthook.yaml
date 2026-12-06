@@ -4,9 +4,12 @@ pre-commit:
   jobs:
     - name: fini
       # The installed release, not `cargo run`: a fix routine broken in the change being
-      # committed would otherwise rewrite the staged files. Fix mode exits 0 on detections.
-      run: fini {staged_files}
-      stage_fixed: true
+      # committed would otherwise rewrite the staged files. Not `stage_fixed`: a fix lands in
+      # the commit unreviewed (#327). Fix mode exits 0 either way, so the diff check stops it.
+      run: fini {staged_files} && git diff --quiet -- {staged_files}
+
+    - name: secrets
+      run: gitleaks git --staged --redact
 
     - name: rust-format
       glob: "*.rs"
