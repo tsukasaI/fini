@@ -177,17 +177,14 @@ pub(super) fn detect_todo_and_fixme_comments(
 
 /// Left word boundary: a match inside eprintln!( must not count as println!(.
 fn contains_word_boundary(line: &str, pattern: &str) -> bool {
-    let bytes = line.as_bytes();
-    let p = pattern.as_bytes();
-    if p.is_empty() {
+    if pattern.is_empty() {
         return false;
     }
-    bytes.windows(p.len()).enumerate().any(|(i, w)| {
-        w == p
-            && !matches!(
-                i.checked_sub(1).map(|j| bytes[j]),
-                Some(b) if b.is_ascii_alphanumeric() || b == b'_'
-            )
+    line.match_indices(pattern).any(|(i, _)| {
+        !line[..i]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
     })
 }
 
@@ -618,6 +615,29 @@ mod tests {
         assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
         let content = "pprint(x);\n";
         assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
+    }
+
+    #[test]
+    fn test_debug_left_boundary_is_character_based() {
+        let debug = |content: &str, strict: bool| {
+            detect_debug_code(content, strict, &identity_line_map(content))
+        };
+        assert!(debug("éprintln!(\"x\");\n", false).is_empty());
+        assert!(debug("値print(x)\n", false).is_empty());
+        assert!(debug("_println!(\"x\");\n", false).is_empty());
+        for content in [
+            "(println!(\"x\");\n",
+            "  println!(\"x\");\n",
+            "println!(\"x\");\n",
+        ] {
+            assert_eq!(debug(content, false).len(), 1, "{content:?}");
+        }
+        let problems = debug("eprintln!(\"x\");\n", true);
+        assert_eq!(problems.len(), 1);
+        assert!(matches!(
+            &problems[0].kind,
+            ProblemKind::DebugCode { pattern } if *pattern == "eprintln!"
+        ));
     }
 
     #[test]
