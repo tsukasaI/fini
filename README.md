@@ -423,6 +423,9 @@ cargo clippy --all-targets --locked -- -D warnings    # Lints, as CI runs them
 
 This project uses [lefthook](https://github.com/evilmartians/lefthook) for pre-commit hooks.
 The `fini` job runs the `fini` on your `PATH` (see Installation), not the working tree's build.
+When it changes a staged file, the commit stops: review the fix, re-stage, and commit again.
+The `secrets` job runs [gitleaks](https://github.com/gitleaks/gitleaks) from your `PATH` on the
+staged diff. `.gitleaks.toml` allowlists the synthetic secrets in fini's own tests by value.
 
 ```bash
 # Install git hooks

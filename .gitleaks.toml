@@ -1,0 +1,25 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic fixtures for fini's own secret detection, not credentials"
+regexes = [
+  '''^AKIA(IOSFODNN7EXAMPLE|ABCDEFGHIJKLMNOP|QWERTYUIOPASDFGH)$''',
+  '''^gh[pos]_ABCDEFGHIJKLMNOPQRS(\{c\})?TUVWXYZabcdefghijklmn$''',
+  '''^gh[os]_0123456789abcdefghijABCDEFGHIJ012345$''',
+  '''FAKEBODY000[12]|FAKEFAKEFAKE000[12]|\\nFAKE\\n''',
+  '''PRIVATE KEY(?: BLOCK)?-----", "private key"\)''',
+]
+stopwords = [
+  "hunter2hunter2",
+  "abcd1234efgh5678",
+  "dGVzdGRhdGE9PQ==",
+  "changeme123",
+]
+
+[[allowlists]]
+description = "Single-line PEM fixture whose short body makes the private-key match run into the next test"
+regexTarget = "line"
+regexes = [
+  '''key = \\"-----BEGIN PRIVATE KEY-----\\\\nFAKE\\\\n-----END PRIVATE KEY-----\\"''',
+]
