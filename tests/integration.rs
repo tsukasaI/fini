@@ -4485,3 +4485,138 @@ fn test_ignore_directive_works_in_other_comment_styles() {
         "{stdout:?}"
     );
 }
+
+// Unwritable stdout (issue #322)
+
+#[cfg(unix)]
+fn run_with_unwritable_stdout(args: &[&str], stdin_file: Option<&Path>) -> std::process::Output {
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("out.txt");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        r#"ulimit -f 0; trap "" XFSZ; out=$1; in=$2; shift 2; exec "$@" > "$out" < "$in""#,
+        "sh",
+    ])
+    .arg(&out)
+    .arg(stdin_file.unwrap_or(Path::new("/dev/null")))
+    .arg(env!("CARGO_BIN_EXE_fini"))
+    .args(args)
+    .current_dir(dir.path());
+    cmd.output().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_exit_2_with_error_line(output: &std::process::Output, message: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr:?}");
+    assert!(stderr.contains(message), "{stderr:?}");
+    assert!(!stderr.contains("panicked"), "{stderr:?}");
+}
+
+#[cfg(unix)]
+fn run_with_unwritable_stderr(args: &[&str], stdin_file: Option<&Path>) -> std::process::Output {
+    let dir = TempDir::new().unwrap();
+    let err = dir.path().join("err.txt");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        r#"ulimit -f 0; trap "" XFSZ; err=$1; in=$2; shift 2; exec "$@" 2> "$err" < "$in""#,
+        "sh",
+    ])
+    .arg(&err)
+    .arg(stdin_file.unwrap_or(Path::new("/dev/null")))
+    .arg(env!("CARGO_BIN_EXE_fini"))
+    .args(args)
+    .current_dir(dir.path());
+    cmd.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn test_check_exits_2_when_suppressed_secret_audit_cannot_be_written() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("rtl.js");
+    fs::write(
+        &file,
+        "const label = \"\u{2067}text\u{2069}\"; // fini:ignore bidi\n",
+    )
+    .unwrap();
+
+    let output = run_with_unwritable_stderr(&["--check", file.to_str().unwrap()], None);
+
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_stdin_exits_2_when_suppressed_secret_audit_cannot_be_written() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("in.txt");
+    fs::write(&input, "x = \"\u{2067}a\u{2069}\"; // fini:ignore\n").unwrap();
+
+    let output = run_with_unwritable_stderr(&["--stdin", "--check"], Some(&input));
+
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_check_verbose_exits_2_when_stdout_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "ok\n").unwrap();
+
+    let output =
+        run_with_unwritable_stdout(&["--check", "--verbose", file.to_str().unwrap()], None);
+
+    assert_exit_2_with_error_line(&output, "failed to write to stdout");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_check_report_exits_2_when_stdout_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "trailing  \n").unwrap();
+
+    let output = run_with_unwritable_stdout(&["--check", file.to_str().unwrap()], None);
+
+    assert_exit_2_with_error_line(&output, "failed to write to stdout");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_fix_diff_exits_2_when_stdout_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "trailing  \n").unwrap();
+
+    let output = run_with_unwritable_stdout(&["--diff", file.to_str().unwrap()], None);
+
+    assert_exit_2_with_error_line(&output, "failed to write to stdout");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_fix_verbose_exits_2_when_stdout_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "ok\n").unwrap();
+
+    let output = run_with_unwritable_stdout(&["--verbose", file.to_str().unwrap()], None);
+
+    assert_exit_2_with_error_line(&output, "failed to write to stdout");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_stdin_exits_2_when_stdout_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("in.txt");
+    fs::write(&input, "hello\n").unwrap();
+
+    let output = run_with_unwritable_stdout(&["--stdin"], Some(&input));
+
+    assert_exit_2_with_error_line(&output, "Error writing stdout");
+}
