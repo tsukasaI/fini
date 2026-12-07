@@ -17,7 +17,8 @@ pub use config::{
     check_editorconfig_conflicts, check_editorconfig_warnings, find_config_file, find_editorconfig,
     generate_init_file, load_config, load_configuration, merge_exclude_patterns,
     merge_normalize_config, parse_editorconfig, warn_config_downgrades, CliNormalizeOptions,
-    ConfigDiscovery, ConfigError, EditorConfigSettings, FiniToml, NormalizeSection,
+    ConfigDiscovery, ConfigError, EditorConfigSettings, FiniToml, LoadConfigurationError,
+    NormalizeSection,
 };
 pub use exit::Exit;
 pub use normalize::{

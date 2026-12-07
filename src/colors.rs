@@ -1,4 +1,5 @@
-use std::io::{self, IsTerminal};
+use std::ffi::OsStr;
+use std::io;
 
 const RESET: &str = "\x1b[0m";
 
@@ -41,30 +42,36 @@ impl Colors {
     }
 }
 
-fn color_decision(
-    force_color: bool,
-    no_color: bool,
-    no_color_env: Option<&std::ffi::OsStr>,
-    is_tty: bool,
-) -> bool {
-    if no_color {
-        return false;
+#[derive(Clone, Copy)]
+enum ColorChoice {
+    Always,
+    Never,
+    Auto,
+}
+
+#[must_use]
+fn color_decision(choice: ColorChoice, no_color_env: Option<&OsStr>, is_tty: bool) -> bool {
+    match choice {
+        ColorChoice::Never => false,
+        ColorChoice::Always => true,
+        ColorChoice::Auto => no_color_env.is_none_or(|v| v.is_empty()) && is_tty,
     }
-    if force_color {
-        return true;
-    }
-    if no_color_env.is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    is_tty
 }
 
 pub fn should_use_colors(force_color: bool, no_color: bool) -> bool {
+    use std::io::IsTerminal;
+
+    let choice = if no_color {
+        ColorChoice::Never
+    } else if force_color {
+        ColorChoice::Always
+    } else {
+        ColorChoice::Auto
+    };
     // var_os (not var) so a non-UTF-8 but still non-empty NO_COLOR value
     // still counts as "set".
     color_decision(
-        force_color,
-        no_color,
+        choice,
         std::env::var_os("NO_COLOR").as_deref(),
         io::stdout().is_terminal(),
     )
@@ -73,21 +80,32 @@ pub fn should_use_colors(force_color: bool, no_color: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
 
     #[test]
     fn test_issue_102() {
         assert!(
-            color_decision(false, false, None, true),
+            color_decision(ColorChoice::Auto, None, true),
             "unset NO_COLOR must not disable color"
         );
         assert!(
-            color_decision(false, false, Some(OsStr::new("")), true),
+            color_decision(ColorChoice::Auto, Some(OsStr::new("")), true),
             "NO_COLOR set but empty must not disable color, per the no-color.org spec"
         );
-        assert!(!color_decision(false, false, Some(OsStr::new("1")), true));
-        assert!(!color_decision(false, false, Some(OsStr::new("0")), true));
+        assert!(!color_decision(
+            ColorChoice::Auto,
+            Some(OsStr::new("1")),
+            true
+        ));
+        assert!(!color_decision(
+            ColorChoice::Auto,
+            Some(OsStr::new("0")),
+            true
+        ));
 
-        assert!(color_decision(true, false, Some(OsStr::new("1")), false));
+        assert!(color_decision(
+            ColorChoice::Always,
+            Some(OsStr::new("1")),
+            false
+        ));
     }
 }
