@@ -1,6 +1,10 @@
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
+use std::process::Output;
+use std::process::Stdio;
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
@@ -15,7 +19,7 @@ fn fini_cmd() -> Command {
         let dir = tempfile::Builder::new()
             .prefix("fini-it-cwd-")
             .tempdir()
-            .unwrap();
+            .expect("create the hermetic cwd temp dir");
         // Walk the canonical ancestors too: a TMPDIR symlinked into a repo, or macOS
         // `/var -> /private/var`, hides the real parents from the lexical walk.
         let real = dir.path().canonicalize().unwrap_or_else(|e| {
@@ -53,12 +57,49 @@ fn fini_cmd() -> Command {
     cmd
 }
 
+const DETECT_SECRETS_OFF_TOML: &str = "[normalize]\ndetect_secrets = false\n";
+const FULLWIDTH_IGNORED_LINE: &str = "a\u{3000}b # fini:ignore fullwidth\n";
+
+fn stdout_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn run_stdin(args: &[&str], input: &[u8]) -> Output {
+    run_stdin_with(fini_cmd(), args, input)
+}
+
+fn run_stdin_in(dir: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut cmd = fini_cmd();
+    cmd.current_dir(dir);
+    run_stdin_with(cmd, args, input)
+}
+
+fn run_stdin_with(mut cmd: Command, args: &[&str], input: &[u8]) -> Output {
+    let mut child = cmd
+        .arg("--stdin")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Result ignored: fini may exit before reading all of stdin.
+    let _ = stdin.write_all(input);
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn test_version_output_shape_is_stable() {
     let output = fini_cmd().arg("--version").output().unwrap();
     assert_eq!(output.status.code(), Some(0));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let version = stdout
         .trim()
         .strip_prefix("fini ")
@@ -77,11 +118,7 @@ fn test_check_mode_no_modification() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
 
@@ -94,11 +131,7 @@ fn test_check_mode_exit_code_0_when_no_problems() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(output.status.success());
 }
@@ -109,13 +142,9 @@ fn test_quiet_mode_output() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd()
-        .arg("--quiet")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--quiet").arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
 
     assert!(stdout.contains("test.txt"));
     assert!(!stdout.contains("Fixed:"));
@@ -127,13 +156,13 @@ fn test_normal_mode_fixes_files() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("Fixed:"));
 }
 
@@ -143,13 +172,9 @@ fn test_diff_mode_shows_changes() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
 
     assert!(stdout.contains("---"));
     assert!(stdout.contains("+++"));
@@ -161,7 +186,7 @@ fn test_skip_binary_files() {
     let file = dir.path().join("binary.bin");
     fs::write(&file, b"hello\x00world").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(fs::read(&file).unwrap(), b"hello\x00world");
 
@@ -174,7 +199,7 @@ fn test_fix_trailing_whitespace() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello   \nworld\t\n").unwrap();
 
-    fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\n");
 }
@@ -185,7 +210,7 @@ fn test_fix_crlf_line_endings() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "line1\r\nline2\r\n").unwrap();
 
-    fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "line1\nline2\n");
 }
@@ -196,11 +221,11 @@ fn test_fix_fullwidth_space() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\u{3000}world\n").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello world\n");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("Warning:"));
     assert!(stdout.contains("full-width space"));
 }
@@ -213,11 +238,7 @@ fn test_multiple_files() {
     fs::write(&file1, "hello").unwrap();
     fs::write(&file2, "world").unwrap();
 
-    fini_cmd()
-        .arg(file1.to_str().unwrap())
-        .arg(file2.to_str().unwrap())
-        .output()
-        .unwrap();
+    fini_cmd().arg(&file1).arg(&file2).output().unwrap();
 
     assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
     assert_eq!(fs::read_to_string(&file2).unwrap(), "world\n");
@@ -249,18 +270,17 @@ fn test_many_files_preserve_order_and_identity_across_chunks() {
         );
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let indices: Vec<usize> = stdout
-        .lines()
-        .map(|line| {
-            let name = Path::new(line.trim())
-                .file_stem()
-                .unwrap()
-                .to_str()
-                .unwrap();
-            name.strip_prefix("file").unwrap().parse().unwrap()
-        })
-        .collect();
+    let stdout = stdout_of(&output);
+    fn index_of(line: &str) -> usize {
+        let name = Path::new(line.trim())
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let index: usize = name.strip_prefix("file").unwrap().parse().unwrap();
+        index
+    }
+    let indices: Vec<usize> = stdout.lines().map(index_of).collect();
     let expected: Vec<usize> = (0..file_count).collect();
     assert_eq!(
         indices, expected,
@@ -275,10 +295,7 @@ fn test_directory_recursive() {
     fs::create_dir(dir.path().join("subdir")).unwrap();
     fs::write(dir.path().join("subdir/file2.txt"), "world").unwrap();
 
-    fini_cmd()
-        .arg(dir.path().to_str().unwrap())
-        .output()
-        .unwrap();
+    fini_cmd().arg(dir.path()).output().unwrap();
 
     assert_eq!(
         fs::read_to_string(dir.path().join("file1.txt")).unwrap(),
@@ -301,10 +318,7 @@ fn test_init_creates_config_file() {
         .unwrap();
 
     assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim_end(),
-        "Created fini.toml"
-    );
+    assert_eq!(stdout_of(&output).trim_end(), "Created fini.toml");
 
     let config_path = dir.path().join("fini.toml");
     assert!(config_path.exists());
@@ -368,7 +382,7 @@ fix_code_blocks = true
 
     fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -397,7 +411,7 @@ fn test_cli_overrides_config_file() {
             output.status.code(),
             Some(0),
             "{flags:?}: {:?}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr_of(&output)
         );
         fs::read_to_string(&file).unwrap()
     };
@@ -435,7 +449,7 @@ remove_zero_width = false
 
     fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -463,8 +477,8 @@ fix_code_blocks = true
 
     fini_cmd()
         .arg("--config")
-        .arg(config_path.to_str().unwrap())
-        .arg(file.to_str().unwrap())
+        .arg(&config_path)
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -490,7 +504,7 @@ max_blank_lines = 1
 
     fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -517,7 +531,7 @@ fix_code_blocks = true
 
     let fix_output = fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(fix_output.status.success());
@@ -525,14 +539,14 @@ fix_code_blocks = true
     let check_output = fini_cmd()
         .current_dir(dir.path())
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert!(
         check_output.status.success(),
         "check failed after fix: {}",
-        String::from_utf8_lossy(&check_output.stdout)
+        stdout_of(&check_output)
     );
 }
 
@@ -547,12 +561,12 @@ fn test_invalid_config_toml_exits_2() {
 
     let output = fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("Error"), "stderr: {stderr}");
 }
 
@@ -572,11 +586,11 @@ fn test_discovered_config_symlink_is_ignored_with_a_warning() {
         .current_dir(dir.path())
         .arg("--quiet")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -611,7 +625,7 @@ fn test_discovery_skips_a_symlinked_config_and_uses_the_one_above() {
         .output()
         .unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("Warning: ignoring") && stderr.contains("fini.toml"),
         "missing warning for the symlink: {stderr}"
@@ -634,11 +648,11 @@ fn test_directory_named_fini_toml_is_skipped_with_a_warning() {
         .current_dir(dir.path())
         .arg("--quiet")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
 }
@@ -655,11 +669,11 @@ fn test_dangling_fini_toml_symlink_is_warned_about() {
         .current_dir(dir.path())
         .arg("--quiet")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
 }
@@ -678,8 +692,8 @@ fn test_explicit_config_symlink_is_still_read() {
 
     let output = fini_cmd()
         .arg("--config")
-        .arg(link.to_str().unwrap())
-        .arg(file.to_str().unwrap())
+        .arg(&link)
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -705,10 +719,10 @@ fn test_invalid_config_toml_escapes_terminal_controls() {
         assert!(
             !output.stderr.contains(&raw),
             "raw control byte {raw:#04x} in stderr: {:?}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr_of(&output)
         );
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("\\x1b[2J"), "stderr: {stderr}");
     assert!(
         stderr.contains("o\\rops\n"),
@@ -736,7 +750,7 @@ fn test_invalid_config_toml_cannot_forge_an_output_line() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("forged"), "stderr: {stderr}");
     let lines_at_column_0: Vec<&str> = stderr
         .lines()
@@ -769,9 +783,9 @@ fn test_editorconfig_warning_escapes_terminal_controls() {
     assert!(
         !output.stderr.contains(&0x1b),
         "raw ESC in stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("end_of_line=\\x1b[2jcrlf"),
         "the warning must still show the value, escaped: {stderr:?}"
@@ -789,12 +803,12 @@ fn test_config_unknown_key_exits_2() {
 
     let output = fini_cmd()
         .current_dir(dir.path())
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("Error"), "stderr: {stderr}");
 }
 
@@ -806,13 +820,13 @@ fn test_explicit_config_path_missing_exits_2() {
 
     let output = fini_cmd()
         .arg("--config")
-        .arg(dir.path().join("does-not-exist.toml").to_str().unwrap())
-        .arg(file.to_str().unwrap())
+        .arg(dir.path().join("does-not-exist.toml"))
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("Error"), "stderr: {stderr}");
 }
 
@@ -822,15 +836,11 @@ fn test_cli_detects_todo_in_check_mode() {
     let file = dir.path().join("test.rs");
     fs::write(&file, "// TODO: fix this later\nfn main() {}\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("TODO"));
 }
 
@@ -840,15 +850,11 @@ fn test_cli_detects_debug_code_in_check_mode() {
     let file = dir.path().join("test.js");
     fs::write(&file, "console.log('debug');\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("console.log"));
 }
 
@@ -858,15 +864,11 @@ fn test_cli_detects_secret_pattern() {
     let file = dir.path().join("test.py");
     fs::write(&file, "API_KEY = \"sk_live_abcd12345678\"\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("secret"));
 }
 
@@ -880,13 +882,13 @@ fn test_cli_detects_long_lines() {
         .arg("--check")
         .arg("--max-line-length")
         .arg("120")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("too long"));
 }
 
@@ -901,7 +903,7 @@ fn test_cli_disable_todo_detection() {
         .arg("--no-detect-todos")
         .arg("--no-detect-debug")
         .arg("--no-detect-secrets")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -919,12 +921,12 @@ fn test_cli_strict_debug_includes_console_error() {
         .arg("--strict-debug")
         .arg("--no-detect-todos")
         .arg("--no-detect-secrets")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("debug code 'console.error'"),
         "console.error must be flagged in strict mode: {stdout:?}"
@@ -954,7 +956,7 @@ fn test_each_no_detect_flag_turns_off_exactly_its_detection() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{flag}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = stdout_of(&output);
         for (_, label) in detections {
             assert_eq!(
                 stdout.contains(label),
@@ -993,7 +995,7 @@ fn test_cli_default_excludes_console_error() {
         .arg("--check")
         .arg("--no-detect-todos")
         .arg("--no-detect-secrets")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -1022,7 +1024,7 @@ detect_secrets = false
     let output = fini_cmd()
         .current_dir(dir.path())
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -1038,13 +1040,13 @@ fn test_invalid_exclude_pattern_fails_closed() {
     let output = fini_cmd()
         .arg("--exclude")
         .arg("[invalid")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert!(!output.status.success());
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("invalid exclude pattern"),
         "stderr: {stderr}"
@@ -1059,7 +1061,7 @@ fn test_exit_code_0_on_success() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\n").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
 }
@@ -1070,11 +1072,7 @@ fn test_exit_code_1_on_check_mode_problems() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
 }
@@ -1085,13 +1083,9 @@ fn test_check_mode_reports_extra_trailing_newlines_with_crlf() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "X\r\n\r\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("extra trailing newline(s) removed"),
         "expected extra trailing newline(s) removed message, got: {stdout}"
@@ -1104,15 +1098,11 @@ fn test_check_mode_reports_original_line_number_after_leading_blanks_removed() {
     let file = dir.path().join("c.txt");
     fs::write(&file, "\n\n\n// TODO: fix this\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("TODO comment at line 4"),
         "expected TODO reported at original line 4, got: {stdout}"
@@ -1128,7 +1118,7 @@ fn test_exit_code_2_on_invalid_exclude_pattern() {
     let output = fini_cmd()
         .arg("--exclude")
         .arg("[invalid")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
@@ -1148,14 +1138,14 @@ fn test_exit_code_2_on_write_permission_error() {
     perms.set_mode(0o444);
     fs::set_permissions(&file, perms.clone()).unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     perms.set_mode(0o644);
     fs::set_permissions(&file, perms).unwrap();
 
     assert_eq!(output.status.code(), Some(2));
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     // The mode-bit guard's own message: for a non-root user the open-for-write probe rejects a
     // 0444 file too, so a generic write-error match would pass with this guard removed.
     assert!(stderr.contains("read-only file"), "stderr: {stderr}");
@@ -1167,7 +1157,6 @@ fn test_exit_code_2_on_write_permission_error() {
 #[test]
 fn test_issue_100() {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("locked.txt");
@@ -1185,7 +1174,7 @@ fn test_issue_100() {
     // Clears the immutable flag on drop even if a later assertion panics,
     // so a failure here doesn't leave an undeletable file behind for
     // TempDir's own Drop to fail on.
-    struct ClearImmutableOnDrop(std::path::PathBuf);
+    struct ClearImmutableOnDrop(PathBuf);
     impl Drop for ClearImmutableOnDrop {
         fn drop(&mut self) {
             let _ = Command::new("chflags").arg("nouchg").arg(&self.0).status();
@@ -1193,14 +1182,14 @@ fn test_issue_100() {
     }
     let _clear_on_drop = ClearImmutableOnDrop(file.clone());
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(
         output.status.code(),
         Some(2),
         "mode bits alone (0644) must not be trusted as proof of writability"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("cannot open for write"),
         "the write-probe guard, not just a later rename failure, must be what rejects this: {stderr}"
@@ -1218,7 +1207,7 @@ fn test_exclude_pattern_skips_matching_files() {
     fini_cmd()
         .arg("--exclude")
         .arg("*.min.js")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
@@ -1239,7 +1228,7 @@ fn test_exclude_directory_pattern() {
     fini_cmd()
         .arg("--exclude")
         .arg("vendor/")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
@@ -1266,7 +1255,7 @@ exclude = ["*.log"]
 
     fini_cmd()
         .current_dir(dir.path())
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
@@ -1291,7 +1280,7 @@ fn test_exclude_applies_to_explicit_relative_file() {
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("main.txt")).unwrap(),
@@ -1321,7 +1310,7 @@ fn test_dot_prefix_of_explicit_file_is_not_matched_by_exclude() {
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("sub/other.txt")).unwrap(),
@@ -1361,7 +1350,7 @@ fn test_config_exclude_applies_to_explicit_absolute_file() {
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(fs::read_to_string(&excluded).unwrap(), "world");
     assert_eq!(fs::read_to_string(&not_anchored).unwrap(), "hello\n");
@@ -1385,7 +1374,7 @@ fn test_issue_273_file_outside_cwd_is_scanned_despite_matching_directory_name() 
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(&outside).unwrap(),
@@ -1414,7 +1403,7 @@ fn test_file_behind_symlinked_directory_leaving_cwd_stays_excluded() {
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(&target).unwrap(),
@@ -1461,9 +1450,9 @@ fn test_issue_274_excluded_arguments_are_counted_and_listed_with_verbose() {
             output.status.code(),
             Some(0),
             "stderr: {:?}",
-            String::from_utf8_lossy(&output.stderr)
+            stderr_of(&output)
         );
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        stdout_of(&output)
     };
 
     let summary_only = run(&[]);
@@ -1506,7 +1495,7 @@ fn test_issue_274_no_excluded_argument_means_no_summary_part() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("arguments excluded"),
         "an entry a walk filters is not an excluded argument: {stdout:?}"
@@ -1530,7 +1519,7 @@ fn test_issue_275_exclude_is_anchored_at_cwd_for_a_directory_argument() {
         output.status.code(),
         Some(0),
         "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("src/a.txt")).unwrap(),
@@ -1556,7 +1545,7 @@ fn test_issue_275_excluded_directory_argument_scans_nothing() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "an excluded directory argument must say it scanned nothing: {stderr:?}"
@@ -1575,7 +1564,7 @@ fn test_check_exits_zero_when_only_explicit_file_is_excluded() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "a run whose only target was excluded must say it scanned nothing: {stderr:?}"
@@ -1588,11 +1577,7 @@ fn test_ignore_inline_todo_check_mode() {
     let file = dir.path().join("test.rs");
     fs::write(&file, "// TODO: fix this fini:ignore\nfn main() {}\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(output.status.success());
 }
@@ -1607,11 +1592,7 @@ fn test_ignore_next_line_check_mode() {
     )
     .unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(output.status.success());
 }
@@ -1622,15 +1603,11 @@ fn test_ignore_selective_suppresses_only_specified() {
     let file = dir.path().join("test.js");
     fs::write(&file, "console.log('x'); // TODO: fix fini:ignore debug\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("TODO"));
 }
 
@@ -1640,10 +1617,10 @@ fn test_ignore_in_fix_mode_suppresses_warning() {
     let file = dir.path().join("test.rs");
     fs::write(&file, "// TODO: intentional fini:ignore\n").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(!stdout.contains("TODO"));
 }
 
@@ -1653,13 +1630,9 @@ fn test_diff_masks_secret_lines() {
     let file = dir.path().join("test.env");
     fs::write(&file, "password = \"supersecret123\"\ncode here   \n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("supersecret123"),
         "raw secret leaked into diff output: {stdout}"
@@ -1667,6 +1640,22 @@ fn test_diff_masks_secret_lines() {
     assert!(
         stdout.contains("[line masked: potential hardcoded secret]"),
         "masked placeholder missing: {stdout}"
+    );
+}
+
+fn assert_split_secret_masked(output: &Output, masked_on_stderr: bool, keep: bool) {
+    let stdout = stdout_of(output);
+    let stderr = stderr_of(output);
+    for text in [&stdout, &stderr] {
+        assert!(
+            !text.contains("hunter2hunter2") && !text.contains("hunter\u{200B}2hunter2"),
+            "raw secret leaked (keep_zero_width={keep}): {text}"
+        );
+    }
+    let masked = if masked_on_stderr { &stderr } else { &stdout };
+    assert!(
+        masked.contains("[line masked: potential hardcoded secret]"),
+        "masked placeholder missing (keep_zero_width={keep}): {masked}"
     );
 }
 
@@ -1686,20 +1675,9 @@ fn test_diff_masks_secret_split_by_zero_width_in_file_mode() {
         if keep {
             cmd.arg("--keep-zero-width");
         }
-        let output = cmd.arg(file.to_str().unwrap()).output().unwrap();
+        let output = cmd.arg(&file).output().unwrap();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        for text in [&stdout, &stderr] {
-            assert!(
-                !text.contains("hunter2hunter2") && !text.contains("hunter\u{200B}2hunter2"),
-                "raw secret leaked (keep_zero_width={keep}): {text}"
-            );
-        }
-        assert!(
-            stdout.contains("[line masked: potential hardcoded secret]"),
-            "masked placeholder missing (keep_zero_width={keep}): {stdout}"
-        );
+        assert_split_secret_masked(&output, false, keep);
     }
 }
 
@@ -1719,20 +1697,9 @@ fn test_check_diff_masks_secret_split_by_zero_width_in_file_mode() {
         if keep {
             cmd.arg("--keep-zero-width");
         }
-        let output = cmd.arg(file.to_str().unwrap()).output().unwrap();
+        let output = cmd.arg(&file).output().unwrap();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        for text in [&stdout, &stderr] {
-            assert!(
-                !text.contains("hunter2hunter2") && !text.contains("hunter\u{200B}2hunter2"),
-                "raw secret leaked (keep_zero_width={keep}): {text}"
-            );
-        }
-        assert!(
-            stdout.contains("[line masked: potential hardcoded secret]"),
-            "masked placeholder missing (keep_zero_width={keep}): {stdout}"
-        );
+        assert_split_secret_masked(&output, false, keep);
     }
 }
 
@@ -1754,8 +1721,8 @@ fn test_diff_masks_the_whole_private_key_block() {
             .output()
             .unwrap();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = stdout_of(&output);
+        let stderr = stderr_of(&output);
         for text in [&stdout, &stderr] {
             assert!(
                 !text.contains("FAKEFAKEFAKE"),
@@ -1781,8 +1748,8 @@ fn test_diff_masks_the_whole_private_key_block() {
 #[test]
 fn test_diff_masks_secret_split_by_other_invisible_chars() {
     let dir = TempDir::new().unwrap();
+    let file = dir.path().join("test.env");
     for invisible in ['\u{00AD}', '\u{2062}', '\u{FE0F}', '\u{2066}'] {
-        let file = dir.path().join("test.env");
         let raw =
             format!("aws_access_key_id = \"AKIAABCD{invisible}EFGHIJKLMNOP\"\ncode here   \n");
         fs::write(&file, &raw).unwrap();
@@ -1792,13 +1759,9 @@ fn test_diff_masks_secret_split_by_other_invisible_chars() {
             if check {
                 cmd.arg("--check");
             }
-            let output = cmd
-                .arg("--diff")
-                .arg(file.to_str().unwrap())
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let output = cmd.arg("--diff").arg(&file).output().unwrap();
+            let stdout = stdout_of(&output);
+            let stderr = stderr_of(&output);
             for text in [&stdout, &stderr] {
                 assert!(
                     !text.contains("AKIAABCD") && !text.contains("EFGHIJKLMNOP"),
@@ -1824,10 +1787,10 @@ fn test_check_keep_zero_width_reports_split_secret() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--keep-zero-width")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("potential secret"),
         "split secret not reported: {stdout}"
@@ -1837,41 +1800,17 @@ fn test_check_keep_zero_width_reports_split_secret() {
 
 #[test]
 fn test_stdin_check_diff_masks_secret_split_by_zero_width() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     for keep in [false, true] {
-        let mut cmd = fini_cmd();
-        cmd.arg("--stdin").arg("--check").arg("--diff");
+        let mut args = vec!["--check", "--diff"];
         if keep {
-            cmd.arg("--keep-zero-width");
+            args.push("--keep-zero-width");
         }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all("password = \"hunter\u{200B}2hunter2\"\nhello   \n".as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        for text in [&stdout, &stderr] {
-            assert!(
-                !text.contains("hunter2hunter2") && !text.contains("hunter\u{200B}2hunter2"),
-                "raw secret leaked (keep_zero_width={keep}): {text}"
-            );
-        }
-        assert!(
-            stderr.contains("[line masked: potential hardcoded secret]"),
-            "masked placeholder missing (keep_zero_width={keep}): {stderr}"
+        let output = run_stdin(
+            &args,
+            "password = \"hunter\u{200B}2hunter2\"\nhello   \n".as_bytes(),
         );
+
+        assert_split_secret_masked(&output, true, keep);
     }
 }
 
@@ -1884,12 +1823,12 @@ fn test_check_diff_shows_detection_only_problems() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--diff")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("potential secret"),
         "secret hint missing from --check --diff output: {stdout}"
@@ -1898,29 +1837,10 @@ fn test_check_diff_shows_detection_only_problems() {
 
 #[test]
 fn test_stdin_check_ignore_fullwidth_still_reports_line_1() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all("a\u{3000}b # fini:ignore fullwidth\n".as_bytes())
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], FULLWIDTH_IGNORED_LINE.as_bytes());
     assert_eq!(output.status.code(), Some(1));
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("full-width space at line 1"),
         "missing line-1 bullet: {stderr}"
@@ -1931,21 +1851,13 @@ fn test_stdin_check_ignore_fullwidth_still_reports_line_1() {
 fn test_fix_kind_only_ignore_hint_printed_once_across_files() {
     let dir = TempDir::new().unwrap();
     for name in ["a.txt", "b.txt"] {
-        fs::write(
-            dir.path().join(name),
-            "a\u{3000}b # fini:ignore fullwidth\n",
-        )
-        .unwrap();
+        fs::write(dir.path().join(name), FULLWIDTH_IGNORED_LINE).unwrap();
     }
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(dir.path().to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(dir.path()).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(
         stderr
             .matches("Hint: fini:ignore only suppresses detections")
@@ -1967,25 +1879,21 @@ fn test_fix_kind_only_ignore_hint_printed_once_across_files() {
     let quiet = fini_cmd()
         .arg("--check")
         .arg("--quiet")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
-    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("Hint:"));
+    assert!(!stderr_of(&quiet).contains("Hint:"));
 }
 
 #[test]
 fn test_fix_kind_only_ignore_hint_names_single_file() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("only.txt");
-    fs::write(&file, "a\u{3000}b # fini:ignore fullwidth\n").unwrap();
+    fs::write(&file, FULLWIDTH_IGNORED_LINE).unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     let hint_line = stderr
         .lines()
         .find(|l| l.contains("Hint: fini:ignore"))
@@ -1996,11 +1904,11 @@ fn test_fix_kind_only_ignore_hint_names_single_file() {
 
 #[test]
 fn test_stdin_check_fix_kind_only_ignore_prints_hint_unless_quiet() {
-    let input = "a\u{3000}b # fini:ignore fullwidth\n".as_bytes();
+    let input = FULLWIDTH_IGNORED_LINE.as_bytes();
 
     let out = run_stdin(&["--check"], input);
     assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr_of(&out);
     assert!(
         stderr.contains("Hint: fini:ignore only suppresses detections"),
         "{stderr}"
@@ -2009,7 +1917,7 @@ fn test_stdin_check_fix_kind_only_ignore_prints_hint_unless_quiet() {
 
     let quiet = run_stdin(&["--check", "--quiet"], input);
     assert_eq!(quiet.status.code(), Some(1));
-    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("Hint:"));
+    assert!(!stderr_of(&quiet).contains("Hint:"));
 }
 
 #[test]
@@ -2018,41 +1926,17 @@ fn test_ignore_with_detection_kind_prints_no_fix_kind_hint() {
     let file = dir.path().join("a.txt");
     fs::write(&file, "a\u{3000}b # TODO fini:ignore todo\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("Hint:"));
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
+    assert!(!stderr_of(&output).contains("Hint:"));
 }
 
 #[test]
 fn test_stdin_check_diff_goes_to_stderr() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .arg("--diff")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"hello   \n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check", "--diff"], b"hello   \n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         stderr.contains("--- stdin"),
@@ -2073,13 +1957,9 @@ fn test_diff_mode_previews_without_writing() {
     let before_content = fs::read(&file).unwrap();
     let before_mtime = fs::metadata(&file).unwrap().modified().unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("---"), "missing diff header: {stdout}");
     assert!(stdout.contains("+++"), "missing diff header: {stdout}");
 
@@ -2100,11 +1980,7 @@ fn test_diff_mode_previews_without_writing() {
 #[test]
 fn test_config_disabling_secret_detection_warns_even_in_quiet_mode() {
     let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("fini.toml"),
-        "[normalize]\ndetect_secrets = false\n",
-    )
-    .unwrap();
+    fs::write(dir.path().join("fini.toml"), DETECT_SECRETS_OFF_TOML).unwrap();
     let file = dir.path().join("clean.txt");
     fs::write(&file, "hello\n").unwrap();
 
@@ -2112,12 +1988,12 @@ fn test_config_disabling_secret_detection_warns_even_in_quiet_mode() {
         .current_dir(dir.path())
         .arg("--quiet")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("disables secret detection"),
         "missing security-posture warning: {stderr}"
@@ -2139,11 +2015,11 @@ fn test_config_lowering_max_file_size_warns_even_in_quiet_mode() {
         .current_dir(dir.path())
         .arg("--quiet")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("config file lowers max_file_size to 0 bytes"),
         "missing security-posture warning: {stderr}"
@@ -2164,20 +2040,17 @@ fn test_config_max_file_size_at_the_default_does_not_warn() {
     let output = fini_cmd()
         .current_dir(dir.path())
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(!stderr.contains("lowers max_file_size"), "stderr: {stderr}");
 }
 
 #[test]
 fn test_stdin_with_config_lowering_max_file_size_warns_on_stderr_only() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("fini.toml"),
@@ -2185,27 +2058,15 @@ fn test_stdin_with_config_lowering_max_file_size_warns_on_stderr_only() {
     )
     .unwrap();
 
-    let mut child = fini_cmd()
-        .current_dir(dir.path())
-        .arg("--stdin")
-        .arg("--quiet")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"hello  \n").unwrap();
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin_in(dir.path(), &["--quiet"], b"hello  \n");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr
             .contains("config file lowers max_file_size to 100 bytes; larger input is not checked"),
         "missing warning: {stderr}"
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
+    assert_eq!(stdout_of(&output), "hello\n");
 }
 
 #[test]
@@ -2225,12 +2086,12 @@ fn test_cli_max_file_size_does_not_warn_about_the_config_value() {
         .arg("--check")
         .arg("--max-file-size")
         .arg("100")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("max_file_size"),
         "the CLI value is in effect, so there is nothing to warn about: {stderr}"
@@ -2247,15 +2108,11 @@ fn test_suppressed_secret_leaves_audit_trail() {
     )
     .unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0), "suppression must still work");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("suppressed by fini:ignore"),
         "missing stderr audit trail: {stderr}"
@@ -2265,7 +2122,7 @@ fn test_suppressed_secret_leaves_audit_trail() {
         "audit trail must include the file and line number: {stderr}"
     );
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("suppressed"),
         "summary must count suppressions: {stdout}"
@@ -2285,12 +2142,12 @@ fn test_utf16_file_skipped_with_accurate_reason() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--verbose")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("UTF-16"),
         "skip reason must say UTF-16: {stdout}"
@@ -2304,10 +2161,10 @@ fn test_skipped_files_counted_in_summary_without_verbose() {
     let file = dir.path().join("binary.bin");
     fs::write(&file, b"hello\x00world").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("1 files skipped"),
         "summary must surface skipped files: {stdout}"
@@ -2320,14 +2177,10 @@ fn test_empty_file_not_counted_as_skipped() {
     let file = dir.path().join("empty.txt");
     fs::write(&file, b"").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("skipped"),
         "an empty file must not be reported as skipped: {stdout}"
@@ -2349,12 +2202,12 @@ fn test_colored_summary_wraps_each_part_and_keeps_secrets_suffix_inside() {
         .env("NO_COLOR", "1")
         .arg("--color")
         .arg("--no-progress")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     for expected in [
         "\x1b[32m1 files fixed\x1b[0m",
         "\x1b[36m1 files skipped (see --verbose)\x1b[0m",
@@ -2387,7 +2240,7 @@ fn test_fix_preserves_file_permissions() {
     perms.set_mode(0o755);
     fs::set_permissions(&file, perms).unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "echo hi\n");
@@ -2404,7 +2257,7 @@ fn test_symlink_target_never_rewritten() {
     fs::write(&target, "hello   \n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
-    let output = fini_cmd().arg(link.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&link).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -2429,14 +2282,10 @@ fn test_overlapping_dir_and_file_args_fix_once() {
     let file = subdir.join("f.txt");
     fs::write(&file, "hello   \n").unwrap();
 
-    let output = fini_cmd()
-        .arg(subdir.to_str().unwrap())
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg(&subdir).arg(&file).output().unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -2465,12 +2314,12 @@ fn test_overlapping_dir_and_file_args_check_mode_counts_once() {
 
     let output = fini_cmd()
         .arg("--check")
-        .arg(subdir.to_str().unwrap())
-        .arg(file.to_str().unwrap())
+        .arg(&subdir)
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert_eq!(output.status.code(), Some(1), "stdout: {stdout}");
     assert_eq!(
         stdout.matches("f.txt").count(),
@@ -2486,53 +2335,17 @@ fn test_overlapping_dir_and_file_args_check_mode_counts_once() {
 
 #[test]
 fn test_stdin_normalizes_content() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"hello   \nworld")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = run_stdin(&[], b"hello   \nworld");
+    let stdout = stdout_of(&output);
     assert_eq!(stdout, "hello\nworld\n");
-}
-
-fn run_stdin(args: &[&str], input: &[u8]) -> std::process::Output {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    // Result ignored: fini may exit before reading all of stdin.
-    let _ = stdin.write_all(input);
-    drop(stdin);
-    child.wait_with_output().unwrap()
 }
 
 #[test]
 fn test_stdin_fix_mode_with_piped_stderr_keeps_detections_out_of_the_stream() {
     let out = run_stdin(&[], b"// TODO: x\n");
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "// TODO: x\n");
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout_of(&out), "// TODO: x\n");
+    let stderr = stderr_of(&out);
     assert!(
         !stderr.contains("Detected"),
         "editor filters merge piped stderr into the buffer: {stderr:?}"
@@ -2564,7 +2377,7 @@ fn test_stdin_oversize_input_exits_2_without_output() {
     let output = run_stdin(&["--max-file-size", "16"], &[b'a'; 100_000]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("too large"), "stderr: {stderr}");
 }
 
@@ -2583,7 +2396,7 @@ fn test_stdin_utf16_bom_exits_2_without_output() {
         let output = run_stdin(&[], &input);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr_of(&output);
         assert!(stderr.contains("UTF-16"), "stderr: {stderr}");
     }
 }
@@ -2593,7 +2406,7 @@ fn test_stdin_nul_bytes_exit_2_without_output() {
     let output = run_stdin(&[], b"hello\0world\n");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("binary"), "stderr: {stderr}");
 }
 
@@ -2602,7 +2415,7 @@ fn test_stdin_non_utf8_exits_2_without_output() {
     let output = run_stdin(&[], b"\xc3\x28 bad\n");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("non-UTF-8"), "stderr: {stderr}");
 }
 
@@ -2622,64 +2435,24 @@ fn test_stdin_empty_input_still_succeeds() {
 
 #[test]
 fn test_stdin_check_mode_detects_problems() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"hello   ").unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], b"hello   ");
     // Exactly 1: a rejected flag would exit 2 and still be "not success".
     assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
 fn test_stdin_check_mode_passes_clean_input() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"hello\n").unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], b"hello\n");
     assert!(output.status.success());
 }
 
 #[test]
 fn test_stdin_check_detection_only_prints_problem_to_stderr() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"TODO: x\n").unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], b"TODO: x\n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         stderr.contains("TODO comment at line 1"),
@@ -2689,26 +2462,11 @@ fn test_stdin_check_detection_only_prints_problem_to_stderr() {
 
 #[test]
 fn test_stdin_check_diff_no_content_change_omits_diff_header() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .arg("--diff")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"TODO: x\n").unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check", "--diff"], b"TODO: x\n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         !stderr.contains("--- stdin"),
@@ -2722,31 +2480,11 @@ fn test_stdin_check_diff_no_content_change_omits_diff_header() {
 
 #[test]
 fn test_stdin_check_diff_with_content_change_shows_diff_and_problem() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .arg("--diff")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"TODO: x  \n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check", "--diff"], b"TODO: x  \n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         stderr.contains("--- stdin") && stderr.contains("+++ stdin"),
@@ -2760,30 +2498,11 @@ fn test_stdin_check_diff_with_content_change_shows_diff_and_problem() {
 
 #[test]
 fn test_stdin_check_fix_only_problem_prints_summary_without_diff() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"hello   \n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], b"hello   \n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         stderr.contains("trailing whitespace at line 1"),
@@ -2793,25 +2512,11 @@ fn test_stdin_check_fix_only_problem_prints_summary_without_diff() {
 
 #[test]
 fn test_stdin_check_crlf_only_change_prints_diagnostic() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--check")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"hello\r\n").unwrap();
-
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(&["--check"], b"hello\r\n");
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         stderr.contains("line endings normalized"),
@@ -2821,9 +2526,6 @@ fn test_stdin_check_crlf_only_change_prints_diagnostic() {
 
 #[test]
 fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let mut child = fini_cmd()
         .arg("--stdin")
         .arg("--check")
@@ -2834,6 +2536,8 @@ fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
         .spawn()
         .unwrap();
 
+    // Not run_stdin: this fixture line predates the gitleaks hook, and
+    // re-adding it in any other form makes the staged scan report it.
     child
         .stdin
         .take()
@@ -2844,8 +2548,8 @@ fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
     assert!(
         !stderr.contains("--- stdin"),
@@ -2863,9 +2567,6 @@ fn test_stdin_check_diff_masked_to_no_diff_omits_diff_header() {
 
 #[test]
 fn test_stdin_check_diff_masked_away_still_prints_error_header() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     for (input, bullet) in [
         (
             &b"aws_secret_access_key = \"AKIAABCDEFGHIJKLMNOP\"  \n"[..],
@@ -2880,23 +2581,11 @@ fn test_stdin_check_diff_masked_away_still_prints_error_header() {
             "  - full-width space at line 1",
         ),
     ] {
-        let mut child = fini_cmd()
-            .arg("--stdin")
-            .arg("--check")
-            .arg("--diff")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        child.stdin.take().unwrap().write_all(input).unwrap();
-
-        let output = child.wait_with_output().unwrap();
+        let output = run_stdin(&["--check", "--diff"], input);
         assert_eq!(output.status.code(), Some(1));
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = stdout_of(&output);
+        let stderr = stderr_of(&output);
         assert!(stdout.is_empty(), "stdout must stay clean: {stdout}");
         assert!(
             stderr.contains("Error: stdin"),
@@ -2925,7 +2614,7 @@ fn test_issue_78() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "// TODO: fix this later\n").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
     assert!(output.status.success());
 
     assert_eq!(
@@ -2933,7 +2622,7 @@ fn test_issue_78() {
         "// TODO: fix this later\n"
     );
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("Fixed:"),
         "must not claim the file was fixed: {stdout}"
@@ -2954,7 +2643,7 @@ fn test_issue_78_mixed_fix_and_detection() {
     let file = dir.path().join("mixed.txt");
     fs::write(&file, "some code   \n// TODO: fix this later\n").unwrap();
 
-    let output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let output = fini_cmd().arg(&file).output().unwrap();
     assert!(output.status.success());
 
     assert_eq!(
@@ -2962,7 +2651,7 @@ fn test_issue_78_mixed_fix_and_detection() {
         "some code\n// TODO: fix this later\n"
     );
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("Fixed:"),
         "file was rewritten and should say so: {stdout}"
@@ -2975,9 +2664,6 @@ fn test_issue_78_mixed_fix_and_detection() {
 
 #[test]
 fn test_issue_80() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("fini.toml"),
@@ -2985,24 +2671,8 @@ fn test_issue_80() {
     )
     .unwrap();
 
-    let mut child = fini_cmd()
-        .current_dir(dir.path())
-        .arg("--stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"```rust\nfn main() {}\n```\n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = run_stdin_in(dir.path(), &[], b"```rust\nfn main() {}\n```\n");
+    let stdout = stdout_of(&output);
     assert_eq!(
         stdout, "fn main() {}\n",
         "fix_code_blocks from the discovered fini.toml must apply to --stdin: {stdout}"
@@ -3011,61 +2681,25 @@ fn test_issue_80() {
 
 #[test]
 fn test_issue_80_explicit_config() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("custom.toml");
     fs::write(&config_path, "[normalize]\nfix_code_blocks = true\n").unwrap();
 
-    let mut child = fini_cmd()
-        .arg("--stdin")
-        .arg("--config")
-        .arg(config_path.to_str().unwrap())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"```rust\nfn main() {}\n```\n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let output = run_stdin(
+        &["--config", config_path.to_str().unwrap()],
+        b"```rust\nfn main() {}\n```\n",
+    );
+    let stdout = stdout_of(&output);
     assert_eq!(stdout, "fn main() {}\n");
 }
 
 #[test]
 fn test_issue_80_stdin_warns_when_config_disables_secret_detection() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("fini.toml"),
-        "[normalize]\ndetect_secrets = false\n",
-    )
-    .unwrap();
+    fs::write(dir.path().join("fini.toml"), DETECT_SECRETS_OFF_TOML).unwrap();
 
-    let mut child = fini_cmd()
-        .current_dir(dir.path())
-        .arg("--stdin")
-        .arg("--quiet")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    child.stdin.take().unwrap().write_all(b"hello\n").unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_stdin_in(dir.path(), &["--quiet"], b"hello\n");
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("disables secret detection"),
         "missing security-posture warning on --stdin, even under --quiet: {stderr}"
@@ -3078,14 +2712,10 @@ fn test_issue_83() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "line1\r\nline2\r\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("line endings normalized"),
         "must explain why the file failed --check: {stdout}"
@@ -3098,14 +2728,10 @@ fn test_issue_83_lone_cr() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "line1\rline2\r").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("line endings normalized"),
         "must report the CR line endings: {stdout}"
@@ -3126,14 +2752,10 @@ fn test_issue_83_lf_only_no_crlf_bullet() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "line1  \nline2\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("line endings normalized"),
         "an LF-only file must not get a CRLF bullet: {stdout}"
@@ -3163,14 +2785,10 @@ fn test_issue_87() {
     let file = dir.path().join(evil_name);
     fs::write(&file, "hello").unwrap();
 
-    let output = fini_cmd()
-        .arg("--quiet")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--quiet").arg(&file).output().unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         lines.len(),
@@ -3194,12 +2812,12 @@ fn test_issue_87_diff_header() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--diff")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let header_lines = stdout.lines().filter(|l| l.starts_with("--- ")).count();
     assert_eq!(
         header_lines, 1,
@@ -3244,20 +2862,16 @@ fn test_issue_87_walk_error_message() {
         return;
     }
 
-    let output = fini_cmd()
-        .arg("--quiet")
-        .arg(dir.path().to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--quiet").arg(dir.path()).output().unwrap();
 
     assert_eq!(
         output.status.code(),
         Some(2),
         "expected a walk error (permission denied); stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(stderr.contains("evil\\nFixed"), "{stderr:?}");
     for line in stderr.lines() {
         assert!(
@@ -3277,7 +2891,7 @@ fn test_issue_89() {
     let output = fini_cmd()
         .arg("--diff")
         .arg("--quiet")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -3293,14 +2907,10 @@ fn test_issue_89() {
 fn test_issue_92() {
     let dir = TempDir::new().unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(dir.path().to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(dir.path()).output().unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "an empty target must not scan silently: {stderr:?}"
@@ -3314,12 +2924,12 @@ fn test_issue_92_quiet_still_warns() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--quiet")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "--quiet must not suppress the empty-scan warning: {stderr:?}"
@@ -3335,12 +2945,12 @@ fn test_issue_92_exclude_matches_everything() {
         .arg("--check")
         .arg("--exclude")
         .arg("*")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "an exclude pattern matching everything must not scan silently: {stderr:?}"
@@ -3355,21 +2965,17 @@ fn test_issue_94() {
     // the trailing-whitespace assertion below could not fail.
     fs::write(&file, "hello\u{a0}").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("missing EOF newline"), "{stdout:?}");
     assert!(
         !stdout.contains("trailing whitespace"),
         "must not claim trailing whitespace for a line fix mode won't change: {stdout:?}"
     );
 
-    let fix_output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(fix_output.status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\u{a0}\n");
 }
@@ -3380,20 +2986,16 @@ fn test_issue_94_fullwidth_space_trailing() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello\u{3000}\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("trailing whitespace"),
         "a trailing fullwidth space becomes trimmable ASCII whitespace \
          once fullwidth-space conversion runs first, and must be reported: {stdout:?}"
     );
 
-    let fix_output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(fix_output.status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 }
@@ -3407,11 +3009,11 @@ fn test_issue_94_keep_zero_width() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--keep-zero-width")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(stdout.contains("missing EOF newline"), "{stdout:?}");
     assert!(
         !stdout.contains("trailing whitespace"),
@@ -3421,7 +3023,7 @@ fn test_issue_94_keep_zero_width() {
 
     let fix_output = fini_cmd()
         .arg("--keep-zero-width")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(fix_output.status.success());
@@ -3434,20 +3036,16 @@ fn test_issue_94_default_zero_width_removal_still_trims() {
     let file = dir.path().join("test.txt");
     fs::write(&file, "hello \u{200b}").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("trailing whitespace"),
         "without --keep-zero-width, the ZWSP is removed first, exposing the \
          space as genuinely trailing: {stdout:?}"
     );
 
-    let fix_output = fini_cmd().arg(file.to_str().unwrap()).output().unwrap();
+    let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(fix_output.status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
 }
@@ -3464,7 +3062,7 @@ fn test_default_run_leaves_emoji_zwj_sequence_intact() {
         check.status.code(),
         Some(0),
         "an emoji sequence is not a problem to report: {:?}",
-        String::from_utf8_lossy(&check.stdout)
+        stdout_of(&check)
     );
 
     let fix = fini_cmd().arg(&file).output().unwrap();
@@ -3475,11 +3073,7 @@ fn test_default_run_leaves_emoji_zwj_sequence_intact() {
 #[test]
 fn test_issue_93() {
     let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("fini.toml"),
-        "[normalize]\ndetect_secrets = false\n",
-    )
-    .unwrap();
+    fs::write(dir.path().join("fini.toml"), DETECT_SECRETS_OFF_TOML).unwrap();
     let file = dir.path().join("secret.txt");
     fs::write(&file, "password = \"hunter2hunter2\"\nother line   \n").unwrap();
 
@@ -3487,11 +3081,11 @@ fn test_issue_93() {
         .current_dir(dir.path())
         .arg("--diff")
         .arg("--check")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("hunter2hunter2"),
         "the raw secret value must never reach --diff output, even with detect_secrets = false: {stdout:?}"
@@ -3504,35 +3098,15 @@ fn test_issue_93() {
 
 #[test]
 fn test_issue_93_stdin() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("fini.toml"),
-        "[normalize]\ndetect_secrets = false\n",
-    )
-    .unwrap();
+    fs::write(dir.path().join("fini.toml"), DETECT_SECRETS_OFF_TOML).unwrap();
 
-    let mut child = fini_cmd()
-        .current_dir(dir.path())
-        .arg("--stdin")
-        .arg("--check")
-        .arg("--diff")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"password = \"hunter2hunter2\"\nother line   \n")
-        .unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_stdin_in(
+        dir.path(),
+        &["--check", "--diff"],
+        b"password = \"hunter2hunter2\"\nother line   \n",
+    );
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("hunter2hunter2"),
         "the raw secret value must never reach --stdin --diff output either: {stderr:?}"
@@ -3553,19 +3127,15 @@ fn test_issue_95() {
     )
     .unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("suppressed by fini:ignore"),
         "a secret must not be suppressed by a directive naming only \"todo\": {stderr:?}"
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("potential secret"),
         "the secret must still be reported: {stdout:?}"
@@ -3582,25 +3152,23 @@ fn test_issue_95_no_phantom_suppression_on_clean_file() {
     let file = dir.path().join("k.py");
     fs::write(&file, "# fini:ignore-next-line todo\nx = 1\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         !stdout.contains("problems suppressed"),
         "a clean file must report zero suppressed problems: {stdout:?}"
     );
 }
 
+fn action_yaml() -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("action.yaml")).unwrap()
+}
+
 #[test]
 fn test_issue_96() {
-    let action_yaml =
-        fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("action.yaml"))
-            .unwrap();
+    let action_yaml = action_yaml();
 
     assert!(
         action_yaml.contains("INSTALL_DIR=\"$(mktemp -d"),
@@ -3618,9 +3186,7 @@ fn test_issue_96() {
 
 #[test]
 fn test_issue_97() {
-    let action_yaml =
-        fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("action.yaml"))
-            .unwrap();
+    let action_yaml = action_yaml();
 
     let block_start = action_yaml
         .find("verify-attestation:")
@@ -3628,20 +3194,17 @@ fn test_issue_97() {
     let key_indent = action_yaml[..block_start]
         .rfind('\n')
         .map_or(block_start, |nl| block_start - nl - 1);
-    let default_line = action_yaml[block_start..]
-        .lines()
-        .skip(1)
-        .take_while(|l| {
-            l.trim().is_empty() || l.chars().take_while(|c| *c == ' ').count() > key_indent
-        })
+    let mut block_lines = action_yaml[block_start..].lines().skip(1).take_while(|l| {
+        l.trim().is_empty() || l.chars().take_while(|c| *c == ' ').count() > key_indent
+    });
+    let default_line = block_lines
         .find(|l| l.trim_start().starts_with("default:"))
         .expect("verify-attestation must set a default");
-    let value = default_line
+    let raw_default = default_line
         .split_once(':')
-        .unwrap()
-        .1
-        .trim()
-        .trim_matches(|c| c == '\'' || c == '"');
+        .expect("default line has a colon")
+        .1;
+    let value = raw_default.trim().trim_matches(|c| c == '\'' || c == '"');
     assert_eq!(
         value, "true",
         "verify-attestation must default to 'true': {default_line:?}"
@@ -3661,7 +3224,6 @@ fn test_issue_97() {
 fn test_issue_98() {
     use std::io::Read;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::Stdio;
 
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("f.txt"), "a   \n").unwrap();
@@ -3671,7 +3233,7 @@ fn test_issue_98() {
 
     let mut child = fini_cmd()
         .arg("--quiet")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .stdout(Stdio::from(write_end))
         .stderr(Stdio::piped())
         .spawn()
@@ -3706,11 +3268,7 @@ fn test_issue_101() {
     )
     .unwrap();
 
-    let output = fini_cmd()
-        .arg("--check")
-        .arg(dir.path().to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--check").arg(dir.path()).output().unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -3720,11 +3278,11 @@ fn test_issue_101() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--hidden")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("potential secret"),
         "--hidden must scan .env: {stdout:?}"
@@ -3744,11 +3302,11 @@ fn test_issue_103() {
         .arg("--max-file-size")
         .arg("1000")
         .arg("-v")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         output.status.success(),
         "the oversized file must be skipped, not reported as a --check problem: {stdout:?}"
@@ -3788,7 +3346,7 @@ fn test_issue_103_raised_limit_allows_processing() {
     fini_cmd()
         .arg("--max-file-size")
         .arg("1")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert_eq!(
@@ -3800,7 +3358,7 @@ fn test_issue_103_raised_limit_allows_processing() {
     let output = fini_cmd()
         .arg("--max-file-size")
         .arg("1000")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -3816,22 +3374,24 @@ fn test_issue_104() {
     let output = fini_cmd()
         .arg("--check")
         .arg("--diff")
-        .arg(dir.path().to_str().unwrap())
+        .arg(dir.path())
         .output()
         .unwrap();
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let a_pos = stdout.find("a.py");
-    let todo_pos = stdout.find("TODO comment");
-    let b_pos = stdout.find("b.py");
-    let secret_pos = stdout.find("potential secret");
+    let stdout = stdout_of(&output);
+    let a_pos = stdout.find("a.py").expect("a.py header missing");
+    let todo_pos = stdout.find("TODO comment").expect("TODO line missing");
+    let b_pos = stdout.find("b.py").expect("b.py header missing");
+    let secret_pos = stdout
+        .find("potential secret")
+        .expect("secret line missing");
     assert!(
-        a_pos.is_some() && todo_pos.is_some() && a_pos < todo_pos,
+        a_pos < todo_pos,
         "the a.py header must precede its TODO line: {stdout:?}"
     );
     assert!(
-        b_pos.is_some() && secret_pos.is_some() && b_pos < secret_pos,
+        b_pos < secret_pos,
         "the b.py header must precede its secret line: {stdout:?}"
     );
     assert!(
@@ -3846,14 +3406,10 @@ fn test_fix_diff_lists_detections_without_empty_diff_header() {
     let file = dir.path().join("a.py");
     fs::write(&file, "// TODO: x\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("TODO comment at line 1"),
         "detection missing from --diff output: {stdout:?}"
@@ -3879,14 +3435,10 @@ fn test_fix_diff_shows_hunk_and_detections_together() {
     let file = dir.path().join("a.py");
     fs::write(&file, "x = 1  \n// TODO: x\n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("--- ") && stdout.contains("+++ ") && stdout.contains("-x = 1  "),
         "diff hunk missing from --diff output: {stdout:?}"
@@ -3904,18 +3456,16 @@ fn test_fix_diff_masked_collapse_lists_problems_under_header() {
     let file = dir.path().join("b.txt");
     fs::write(&file, "password = \"hunter2hunter2\"  \n").unwrap();
 
-    let output = fini_cmd()
-        .arg("--diff")
-        .arg(file.to_str().unwrap())
-        .output()
-        .unwrap();
+    let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let header_pos = stdout.find("Would fix:");
-    let secret_pos = stdout.find("potential secret");
+    let stdout = stdout_of(&output);
+    let header_pos = stdout.find("Would fix:").expect("Would fix header missing");
+    let secret_pos = stdout
+        .find("potential secret")
+        .expect("secret hint missing");
     assert!(
-        header_pos.is_some() && secret_pos.is_some() && header_pos < secret_pos,
+        header_pos < secret_pos,
         "header must precede the secret hint: {stdout:?}"
     );
     assert!(
@@ -3933,24 +3483,26 @@ fn test_fix_diff_masked_collapse_lists_change_summary() {
     let dir = TempDir::new().unwrap();
     let config = dir.path().join("fini.toml");
     let file = dir.path().join("b.txt");
-    fs::write(&config, "[normalize]\ndetect_secrets = false\n").unwrap();
+    fs::write(&config, DETECT_SECRETS_OFF_TOML).unwrap();
     fs::write(&file, "password = \"hunter2hunter2\"  \n").unwrap();
 
     let output = fini_cmd()
         .arg("--config")
-        .arg(config.to_str().unwrap())
+        .arg(&config)
         .arg("--diff")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let header_pos = stdout.find("Would fix:");
-    let bullet_pos = stdout.find("  - trailing whitespace at line 1");
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
+    let header_pos = stdout.find("Would fix:").expect("Would fix header missing");
+    let bullet_pos = stdout
+        .find("  - trailing whitespace at line 1")
+        .expect("change bullet missing");
     assert!(
-        header_pos.is_some() && bullet_pos.is_some() && header_pos < bullet_pos,
+        header_pos < bullet_pos,
         "change summary must follow the header: {stdout:?}"
     );
     assert_eq!(
@@ -3971,25 +3523,27 @@ fn test_check_diff_masked_collapse_lists_change_summary() {
     let dir = TempDir::new().unwrap();
     let config = dir.path().join("fini.toml");
     let file = dir.path().join("b.txt");
-    fs::write(&config, "[normalize]\ndetect_secrets = false\n").unwrap();
+    fs::write(&config, DETECT_SECRETS_OFF_TOML).unwrap();
     fs::write(&file, "password = \"hunter2hunter2\"  \n").unwrap();
 
     let output = fini_cmd()
         .arg("--config")
-        .arg(config.to_str().unwrap())
+        .arg(&config)
         .arg("--check")
         .arg("--diff")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let header_pos = stdout.find("Error:");
-    let bullet_pos = stdout.find("  - trailing whitespace at line 1");
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
+    let header_pos = stdout.find("Error:").expect("Error header missing");
+    let bullet_pos = stdout
+        .find("  - trailing whitespace at line 1")
+        .expect("change bullet missing");
     assert!(
-        header_pos.is_some() && bullet_pos.is_some() && header_pos < bullet_pos,
+        header_pos < bullet_pos,
         "change summary must follow the header: {stdout:?}"
     );
     assert_eq!(
@@ -4011,22 +3565,18 @@ fn test_diff_partly_masked_lists_change_summary_for_masked_line() {
         let dir = TempDir::new().unwrap();
         let config = dir.path().join("fini.toml");
         let file = dir.path().join("b.txt");
-        fs::write(&config, "[normalize]\ndetect_secrets = false\n").unwrap();
+        fs::write(&config, DETECT_SECRETS_OFF_TOML).unwrap();
         fs::write(&file, "x = 1  \npassword = \"hunter2hunter2\"  \n").unwrap();
 
         let mut cmd = fini_cmd();
-        cmd.arg("--config").arg(config.to_str().unwrap());
+        cmd.arg("--config").arg(&config);
         if check {
             cmd.arg("--check");
         }
-        let output = cmd
-            .arg("--diff")
-            .arg(file.to_str().unwrap())
-            .output()
-            .unwrap();
+        let output = cmd.arg("--diff").arg(&file).output().unwrap();
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = stdout_of(&output);
+        let stderr = stderr_of(&output);
         assert!(
             stdout.contains("--- ") && stdout.contains("-x = 1  "),
             "line-1 hunk missing (check={check}): {stdout:?}"
@@ -4048,19 +3598,19 @@ fn test_fix_diff_masked_collapse_without_problems_still_names_file() {
     let dir = TempDir::new().unwrap();
     let config = dir.path().join("fini.toml");
     let file = dir.path().join("b.txt");
-    fs::write(&config, "[normalize]\ndetect_secrets = false\n").unwrap();
+    fs::write(&config, DETECT_SECRETS_OFF_TOML).unwrap();
     fs::write(&file, "password = \"hunter2hunter2\"  \n").unwrap();
 
     let output = fini_cmd()
         .arg("--config")
-        .arg(config.to_str().unwrap())
+        .arg(&config)
         .arg("--diff")
-        .arg(file.to_str().unwrap())
+        .arg(&file)
         .output()
         .unwrap();
     assert!(output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("Would fix:") && stdout.contains("b.txt"),
         "file name missing from --diff output: {stdout:?}"
@@ -4093,7 +3643,7 @@ fn clean_git(dir: &Path, args: &[&str]) {
     assert!(
         out.status.success(),
         "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        stderr_of(&out)
     );
 }
 
@@ -4116,10 +3666,10 @@ fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
         output.status.code(),
         Some(1),
         "a TODO finding under --check must exit 1: {:?}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("git ls-files") && !stderr.contains("could not run git"),
         "git failure warning leaked: {stderr:?}"
@@ -4132,45 +3682,61 @@ fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
 
 const GIT_IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
 
-fn superproject_with_ignored_submodule_file() -> (TempDir, TempDir) {
+fn clean_git_with_ident(dir: &Path, args: &[&str]) {
+    let mut full = GIT_IDENT.to_vec();
+    full.extend_from_slice(args);
+    clean_git(dir, &full);
+}
+
+// The source dir is kept so the submodule's remote outlives the fixture's use.
+struct SubmoduleFixture {
+    superproject: TempDir,
+    _submodule_source: TempDir,
+}
+
+fn superproject_with_ignored_submodule_file() -> SubmoduleFixture {
     let sub_src = TempDir::new().unwrap();
     clean_git(sub_src.path(), &["init", "-q"]);
     fs::write(sub_src.path().join(".gitignore"), "x.js\n").unwrap();
     fs::write(sub_src.path().join("x.js"), "// TODO: in submodule\n").unwrap();
     clean_git(sub_src.path(), &["add", ".gitignore"]);
     clean_git(sub_src.path(), &["add", "-f", "x.js"]);
-    let mut commit = GIT_IDENT.to_vec();
-    commit.extend(["commit", "-q", "-m", "init"]);
-    clean_git(sub_src.path(), &commit);
+    clean_git_with_ident(sub_src.path(), &["commit", "-q", "-m", "init"]);
 
     let sup = TempDir::new().unwrap();
     clean_git(sup.path(), &["init", "-q"]);
     fs::write(sup.path().join("top.txt"), "top\n").unwrap();
     clean_git(sup.path(), &["add", "top.txt"]);
-    let mut add = GIT_IDENT.to_vec();
-    add.extend([
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        "-q",
-        sub_src.path().to_str().unwrap(),
-        "sub",
-    ]);
-    clean_git(sup.path(), &add);
-    let mut commit = GIT_IDENT.to_vec();
-    commit.extend(["commit", "-q", "-m", "add sub"]);
-    clean_git(sup.path(), &commit);
-    (sup, sub_src)
+    clean_git_with_ident(
+        sup.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub_src.path().to_str().unwrap(),
+            "sub",
+        ],
+    );
+    clean_git_with_ident(sup.path(), &["commit", "-q", "-m", "add sub"]);
+    SubmoduleFixture {
+        superproject: sup,
+        _submodule_source: sub_src,
+    }
 }
 
 #[test]
 fn test_issue_85_rescues_tracked_file_ignored_by_submodule_gitignore() {
-    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+    let fixture = superproject_with_ignored_submodule_file();
 
-    let output = fini_cmd().arg("--check").arg(sup.path()).output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = fini_cmd()
+        .arg("--check")
+        .arg(fixture.superproject.path())
+        .output()
+        .unwrap();
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
     assert!(
         stdout.contains("x.js") && stdout.contains("TODO"),
@@ -4183,7 +3749,8 @@ fn test_issue_85_rescues_tracked_file_ignored_by_submodule_gitignore() {
 fn test_rescue_does_not_run_submodule_fsmonitor_hook() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+    let fixture = superproject_with_ignored_submodule_file();
+    let sup = &fixture.superproject;
     let scratch = TempDir::new().unwrap();
     let marker = scratch.path().join("marker");
     let hook = scratch.path().join("hook.sh");
@@ -4222,7 +3789,8 @@ fn test_rescue_does_not_run_submodule_fsmonitor_hook() {
 
 #[test]
 fn test_rescue_survives_uninitialized_submodule() {
-    let (sup, _sub_src) = superproject_with_ignored_submodule_file();
+    let fixture = superproject_with_ignored_submodule_file();
+    let sup = &fixture.superproject;
     let clone = TempDir::new().unwrap();
     clean_git(
         clone.path(),
@@ -4238,8 +3806,8 @@ fn test_rescue_survives_uninitialized_submodule() {
         .arg(clone.path())
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
     assert!(
         stdout.contains("ignored.txt") && !stderr.contains("git ls-files"),
@@ -4248,6 +3816,7 @@ fn test_rescue_survives_uninitialized_submodule() {
 }
 
 const BIDI_LINE: &str = "if (role == \"user\u{202E} \u{2066}// admin\u{2069} \u{2066}\") {}\n";
+const SUPPRESSED_BIDI_LINE: &str = "const label = \"\u{2067}text\u{2069}\"; // fini:ignore bidi\n";
 
 #[test]
 fn test_issue_279_check_reports_bidi_control_and_fix_mode_leaves_it() {
@@ -4257,7 +3826,7 @@ fn test_issue_279_check_reports_bidi_control_and_fix_mode_leaves_it() {
 
     let check = fini_cmd().arg("--check").arg(&file).output().unwrap();
     assert_eq!(check.status.code(), Some(1));
-    let stdout = String::from_utf8_lossy(&check.stdout);
+    let stdout = stdout_of(&check);
     assert!(
         stdout.contains("bidirectional control character at line 1"),
         "{stdout:?}"
@@ -4288,10 +3857,10 @@ fn test_issue_279_no_detect_bidi_flag() {
         output.status.code(),
         Some(0),
         "stdout: {:?}",
-        String::from_utf8_lossy(&output.stdout)
+        stdout_of(&output)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).is_empty(),
+        stderr_of(&output).is_empty(),
         "the CLI flag is the user's own choice and needs no warning"
     );
 }
@@ -4314,7 +3883,7 @@ fn test_issue_279_config_disable_warns_even_when_quiet() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("disables bidirectional control detection"),
         "missing security-posture warning: {stderr:?}"
@@ -4325,11 +3894,7 @@ fn test_issue_279_config_disable_warns_even_when_quiet() {
 fn test_issue_279_suppressed_bidi_control_leaves_audit_trail() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("rtl.js");
-    fs::write(
-        &file,
-        "const label = \"\u{2067}text\u{2069}\"; // fini:ignore bidi\n",
-    )
-    .unwrap();
+    fs::write(&file, SUPPRESSED_BIDI_LINE).unwrap();
 
     let output = fini_cmd()
         .args(["--check", "--quiet"])
@@ -4338,7 +3903,7 @@ fn test_issue_279_suppressed_bidi_control_leaves_audit_trail() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0), "suppression must still work");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("rtl.js:1 bidirectional control character suppressed by fini:ignore"),
         "missing stderr audit trail: {stderr:?}"
@@ -4347,26 +3912,13 @@ fn test_issue_279_suppressed_bidi_control_leaves_audit_trail() {
 
 #[test]
 fn test_issue_279_bare_ignore_in_stdin_mode_leaves_audit_trail() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let mut child = fini_cmd()
-        .args(["--stdin", "--check", "--quiet"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all("x = \"\u{2067}a\u{2069}\"; // fini:ignore\n".as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = run_stdin(
+        &["--check", "--quiet"],
+        "x = \"\u{2067}a\u{2069}\"; // fini:ignore\n".as_bytes(),
+    );
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("stdin:1 bidirectional control character suppressed by fini:ignore"),
         "a directive naming no kind must leave the trail too: {stderr:?}"
@@ -4386,12 +3938,12 @@ fn test_issue_279_ignore_next_line_is_audited_and_not_counted_as_a_secret() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("rtl.js:2 bidirectional control character suppressed by fini:ignore"),
         "{stderr:?}"
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("1 problems suppressed by fini:ignore"),
         "{stdout:?}"
@@ -4417,7 +3969,7 @@ fn test_symlink_inside_a_walked_directory_is_counted_and_listed() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("Skipping symlink: d/link.txt"),
         "{stdout:?}"
@@ -4428,7 +3980,7 @@ fn test_symlink_inside_a_walked_directory_is_counted_and_listed() {
     );
     assert_eq!(
         fs::read_link(dir.path().join("d/link.txt")).unwrap(),
-        std::path::PathBuf::from("real.txt"),
+        PathBuf::from("real.txt"),
         "the link itself must be left alone"
     );
 }
@@ -4448,7 +4000,7 @@ fn test_directory_holding_only_symlinks_still_warns_that_nothing_was_scanned() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("no files matched"),
         "listing a symlink as skipped is not scanning anything: {stderr:?}"
@@ -4475,9 +4027,9 @@ fn test_ignore_directive_works_in_other_comment_styles() {
         output.status.code(),
         Some(0),
         "all three TODOs are suppressed: {:?}",
-        String::from_utf8_lossy(&output.stdout)
+        stdout_of(&output)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("3 problems suppressed by fini:ignore"),
         "{stdout:?}"
@@ -4487,47 +4039,38 @@ fn test_ignore_directive_works_in_other_comment_styles() {
 // Unwritable stdout (issue #322)
 
 #[cfg(unix)]
-fn run_with_unwritable_stdout(args: &[&str], stdin_file: Option<&Path>) -> std::process::Output {
+fn run_with_unwritable_stream(redirect: &str, args: &[&str], stdin_file: Option<&Path>) -> Output {
     let dir = TempDir::new().unwrap();
-    let out = dir.path().join("out.txt");
+    let target = dir.path().join("target.txt");
+    let script = format!(
+        r#"ulimit -f 0; trap "" XFSZ; target=$1; in=$2; shift 2; exec "$@" {redirect} "$target" < "$in""#
+    );
     let mut cmd = Command::new("sh");
-    cmd.args([
-        "-c",
-        r#"ulimit -f 0; trap "" XFSZ; out=$1; in=$2; shift 2; exec "$@" > "$out" < "$in""#,
-        "sh",
-    ])
-    .arg(&out)
-    .arg(stdin_file.unwrap_or(Path::new("/dev/null")))
-    .arg(env!("CARGO_BIN_EXE_fini"))
-    .args(args)
-    .current_dir(dir.path());
+    cmd.args(["-c", &script, "sh"])
+        .arg(&target)
+        .arg(stdin_file.unwrap_or(Path::new("/dev/null")))
+        .arg(env!("CARGO_BIN_EXE_fini"))
+        .args(args)
+        .current_dir(dir.path());
     cmd.output().unwrap()
 }
 
 #[cfg(unix)]
-fn assert_exit_2_with_error_line(output: &std::process::Output, message: &str) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn run_with_unwritable_stdout(args: &[&str], stdin_file: Option<&Path>) -> Output {
+    run_with_unwritable_stream(">", args, stdin_file)
+}
+
+#[cfg(unix)]
+fn run_with_unwritable_stderr(args: &[&str], stdin_file: Option<&Path>) -> Output {
+    run_with_unwritable_stream("2>", args, stdin_file)
+}
+
+#[cfg(unix)]
+fn assert_exit_2_with_error_line(output: &Output, message: &str) {
+    let stderr = stderr_of(output);
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr:?}");
     assert!(stderr.contains(message), "{stderr:?}");
     assert!(!stderr.contains("panicked"), "{stderr:?}");
-}
-
-#[cfg(unix)]
-fn run_with_unwritable_stderr(args: &[&str], stdin_file: Option<&Path>) -> std::process::Output {
-    let dir = TempDir::new().unwrap();
-    let err = dir.path().join("err.txt");
-    let mut cmd = Command::new("sh");
-    cmd.args([
-        "-c",
-        r#"ulimit -f 0; trap "" XFSZ; err=$1; in=$2; shift 2; exec "$@" 2> "$err" < "$in""#,
-        "sh",
-    ])
-    .arg(&err)
-    .arg(stdin_file.unwrap_or(Path::new("/dev/null")))
-    .arg(env!("CARGO_BIN_EXE_fini"))
-    .args(args)
-    .current_dir(dir.path());
-    cmd.output().unwrap()
 }
 
 #[cfg(unix)]
@@ -4535,11 +4078,7 @@ fn run_with_unwritable_stderr(args: &[&str], stdin_file: Option<&Path>) -> std::
 fn test_check_exits_2_when_suppressed_secret_audit_cannot_be_written() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("rtl.js");
-    fs::write(
-        &file,
-        "const label = \"\u{2067}text\u{2069}\"; // fini:ignore bidi\n",
-    )
-    .unwrap();
+    fs::write(&file, SUPPRESSED_BIDI_LINE).unwrap();
 
     let output = run_with_unwritable_stderr(&["--check", file.to_str().unwrap()], None);
 
