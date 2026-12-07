@@ -1161,8 +1161,8 @@ fn test_exit_code_2_on_write_permission_error() {
     assert!(stderr.contains("read-only file"), "stderr: {stderr}");
 }
 
-// issue #100. A second uid is unavailable, so macOS chflags uchg stands in; it also blocks the
-// rename, hence the stderr assertion below.
+// issue #100: a 0644 file the process still cannot write. A second uid is unavailable, so macOS
+// chflags uchg stands in; it also blocks the rename, hence the stderr assertion below.
 #[cfg(target_os = "macos")]
 #[test]
 fn test_issue_100() {

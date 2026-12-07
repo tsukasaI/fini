@@ -251,7 +251,8 @@ fn is_excluded_argument(
     if anchored_root.as_os_str().is_empty() {
         // The cwd itself, or an argument outside it. Not its directories
         // (#273): nothing above it is part of the scan. A file is matched by
-        // name only, so `*.snap` applies and `vendor/` cannot.
+        // its name, as a walk of its directory would match it, so `*.snap`
+        // applies and `vendor/` cannot.
         return !is_dir
             && argument
                 .file_name()

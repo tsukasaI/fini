@@ -38,7 +38,7 @@ impl IgnoreMap {
     }
 
     fn insert(&mut self, line: usize, kinds: Option<HashSet<String>>) {
-        // Not None for a vacant slot: None is ignore-all.
+        // Not None for a vacant slot (see the field).
         let slot = self
             .ignores
             .entry(line)

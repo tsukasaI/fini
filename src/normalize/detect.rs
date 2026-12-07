@@ -326,9 +326,10 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
 }
 
 // Ignores SECRET_SKIP_PATTERNS and placeholder values: they only decide whether a match is
-// reported, never whether a diff shows raw secret-shaped text (#77). A private key is masked as
-// a block, BEGIN through END, since only the BEGIN line matches a pattern; with no END it runs
-// to the end of the content (over-masks rather than leaks).
+// reported, never whether a diff shows raw secret-shaped text (#77). Invisible characters are
+// stripped regardless of --keep-zero-width. A private key is masked as a block, BEGIN through
+// END, since only the BEGIN line matches a pattern; with no END it runs to the end of the
+// content (over-masks rather than leaks).
 pub(super) fn mask_secret_lines(content: &str) -> String {
     let patterns = &*SECRET_PATTERNS;
     let mut out = String::with_capacity(content.len());

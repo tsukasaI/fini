@@ -262,7 +262,7 @@ fn apply_outcome(
                         return Ok(());
                     }
                 }
-                // Counted even when not written (--diff).
+                // Counted even when not written (--diff): print_summary then says "would be fixed".
                 result.files_fixed += 1;
             }
             output::print_fix_result(
