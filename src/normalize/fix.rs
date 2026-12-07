@@ -45,11 +45,11 @@ pub(super) fn remove_trailing_whitespace(content: &str) -> String {
         .join("\n")
 }
 
-/// Not the raw line: zero-width removal and fullwidth conversion run before trailing-whitespace
-/// removal, so "would trimming change this line" must be asked of what the fixer sees (#94).
-/// remove_zero_width must match the config (removal is optional; fullwidth conversion always
-/// runs). Line-dropping fixes (code fences, blank-line limits) are deliberately not reproduced:
-/// this only asks whether the line's own trailing whitespace is trimmable.
+// Not the raw line: zero-width removal and fullwidth conversion run before trailing-whitespace
+// removal, so "would trimming change this line" must be asked of what the fixer sees (#94).
+// remove_zero_width must match the config (removal is optional; fullwidth conversion always
+// runs). Line-dropping fixes (code fences, blank-line limits) are deliberately not reproduced:
+// this only asks whether the line's own trailing whitespace is trimmable.
 pub(crate) fn line_after_pre_trim_fixes(line: &str, remove_zero_width: bool) -> String {
     let without_zero_width: String = if remove_zero_width {
         line.chars()

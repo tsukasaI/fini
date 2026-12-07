@@ -11,12 +11,12 @@ pub struct Walked {
     pub excluded_arguments: Vec<PathBuf>,
 }
 
-/// Exclude patterns are matched relative to the cwd for every argument inside it; an argument
-/// outside it anchors them at itself (a file argument, at its directory).
-///
-/// Err for a fatal configuration error (an invalid exclude pattern) so callers fail closed
-/// instead of walking with no excludes. Per-entry errors (permission denied on a subdirectory)
-/// come back as Err elements, not an aborted walk.
+// Exclude patterns are matched relative to the cwd for every argument inside it; an argument
+// outside it anchors them at itself (a file argument, at its directory).
+//
+// Err for a fatal configuration error (an invalid exclude pattern) so callers fail closed
+// instead of walking with no excludes. Per-entry errors (permission denied on a subdirectory)
+// come back as Err elements, not an aborted walk.
 pub fn walk_paths(
     paths: &[String],
     exclude_patterns: &[String],
@@ -182,10 +182,10 @@ fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
         .map_err(|e| io::Error::other(format!("failed to build exclude patterns: {e}")))
 }
 
-/// Not a lexical strip_prefix on the typed path: /tmp/x vs /private/tmp/x, a symlinked checkout
-/// and vendor/../src name places the text doesn't show, and matching the text let a directory
-/// above the project exclude a file (#273). The final component stays unresolved (dedup_key): a
-/// symlink is matched where it sits, not where it points.
+// Not a lexical strip_prefix on the typed path: /tmp/x vs /private/tmp/x, a symlinked checkout
+// and vendor/../src name places the text doesn't show, and matching the text let a directory
+// above the project exclude a file (#273). The final component stays unresolved (dedup_key): a
+// symlink is matched where it sits, not where it points.
 fn cwd_relative(
     argument: &Path,
     canonical_cwd: &Path,
@@ -211,10 +211,10 @@ fn canonical_location(
     }
 }
 
-/// Fallback for a path through a symlinked directory that leads out of the cwd (data ->
-/// /mnt/data, data/x.csv): a walk never descends the link, so an exclude on the typed path
-/// (data/) is all that keeps the file from being rewritten. No `..` is allowed, so no directory
-/// above the cwd can match (#273).
+// Fallback for a path through a symlinked directory that leads out of the cwd (data ->
+// /mnt/data, data/x.csv): a walk never descends the link, so an exclude on the typed path
+// (data/) is all that keeps the file from being rewritten. No `..` is allowed, so no directory
+// above the cwd can match (#273).
 fn typed_below_cwd(argument: &Path, canonical_cwd: &Path) -> Option<PathBuf> {
     let relative = if argument.is_absolute() {
         argument.strip_prefix(canonical_cwd).ok()?
@@ -232,8 +232,8 @@ fn typed_below_cwd(argument: &Path, canonical_cwd: &Path) -> Option<PathBuf> {
     Some(below_cwd)
 }
 
-/// The walk can't answer this: ignore yields a root argument without consulting any filter, so a
-/// file passed by name (pre-commit, editor hook) would bypass --exclude (#264).
+// The walk can't answer this: ignore yields a root argument without consulting any filter, so a
+// file passed by name (pre-commit, editor hook) would bypass --exclude (#264).
 fn is_excluded_argument(
     argument: &Path,
     anchored_root: &Path,
@@ -249,10 +249,9 @@ fn is_excluded_argument(
     };
     let mut is_dir = metadata.is_dir();
     if anchored_root.as_os_str().is_empty() {
-        // The cwd itself, or an argument outside it. Not its directories:
-        // nothing above it is part of the scan (issue #273). A file still
-        // has its own name, which is what a walk of its directory would
-        // match it by, so `*.snap` applies to it and `vendor/` cannot.
+        // The cwd itself, or an argument outside it. Not its directories
+        // (#273): nothing above it is part of the scan. A file is matched by
+        // name only, so `*.snap` applies and `vendor/` cannot.
         return !is_dir
             && argument
                 .file_name()
@@ -274,12 +273,12 @@ fn is_excluded_argument(
 struct AnchoredExcludes {
     matcher: Option<Override>,
     typed_root: PathBuf,
-    /// Empty for an argument outside the cwd: patterns then anchor at the argument itself.
+    // Empty for an argument outside the cwd: patterns then anchor at the argument itself.
     anchored_root: PathBuf,
 }
 
 impl AnchoredExcludes {
-    /// The argument itself is is_excluded_argument's to judge.
+    // The argument itself is is_excluded_argument's to judge.
     fn matches(&self, entry: &Path, is_dir: bool) -> bool {
         let Some(matcher) = &self.matcher else {
             return false;
@@ -296,8 +295,8 @@ impl AnchoredExcludes {
     }
 }
 
-/// Any component, not just the file name: the walk (builder.hidden) skips everything under a
-/// dotdir too.
+// Any component, not just the file name: the walk (builder.hidden) skips everything under a
+// dotdir too.
 fn has_hidden_component(rel: &Path) -> bool {
     rel.components()
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
@@ -360,8 +359,8 @@ fn rescue_tracked_files(
     }
 }
 
-/// GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
-/// redirects git to a different repo, so stripping it would widen discovery.
+// GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
+// redirects git to a different repo, so stripping it would widen discovery.
 const GIT_ENV_TO_STRIP: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -377,8 +376,8 @@ fn strip_inherited_git_env(cmd: &mut Command) {
     }
 }
 
-/// Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
-/// because this security fallback must fail loud, not silently disable itself.
+// Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
+// because this security fallback must fail loud, not silently disable itself.
 fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
     let mut cmd = Command::new("git");
     strip_inherited_git_env(&mut cmd);
@@ -432,8 +431,8 @@ fn is_plain_relative_path(rel: &Path) -> bool {
     rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Not unified with config::file::has_git_marker (see the comment there). An empty .git directory
-/// must not count: git fails there and warning would be noise.
+// Not unified with config::file::has_git_marker (see the comment there). An empty .git directory
+// must not count: git fails there and warning would be noise.
 fn has_real_git_repo(root: &Path) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
@@ -456,10 +455,10 @@ fn bytes_to_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// Not a full canonicalize(): that resolves a symlink to its target, and one of the two would be
-/// dropped as a duplicate. Falls back to the literal path when the parent can't be canonicalized:
-/// the worst case is a duplicate, never a dropped file. Known limitation: on a case-insensitive
-/// filesystem A.rs and a.rs are not deduped.
+// Not a full canonicalize(): that resolves a symlink to its target, and one of the two would be
+// dropped as a duplicate. Falls back to the literal path when the parent can't be canonicalized:
+// the worst case is a duplicate, never a dropped file. Known limitation: on a case-insensitive
+// filesystem A.rs and a.rs are not deduped.
 fn dedup_key(path: &Path, cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> PathBuf {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,

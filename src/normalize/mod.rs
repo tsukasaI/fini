@@ -267,15 +267,14 @@ pub fn mask_secret_lines(content: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Every variant, walked through a no-wildcard match: adding a variant
-    /// fails to compile in `next` instead of silently escaping the tests
-    /// below (a fixed-length array would not).
+    // Every variant, walked through a no-wildcard match: adding a variant
+    // fails to compile in `next` instead of silently escaping the tests
+    // below (a fixed-length array would not).
     fn all_kinds() -> Vec<ProblemKind> {
         // Invariant: exactly one arm returns `None` (the terminal). A new
         // variant must be chained from the current terminal and become the
         // new terminal; a bare `NewKind => None` arm would drop it from the
-        // walk. The assert below pins the terminal to the variant named there,
-        // which must be the last-declared one.
+        // walk.
         fn next(kind: &ProblemKind) -> Option<ProblemKind> {
             match kind {
                 ProblemKind::FullWidthSpace => Some(ProblemKind::LeadingBlankLines { count: 1 }),

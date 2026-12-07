@@ -36,8 +36,8 @@ static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----END\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----").unwrap()
 });
 
-/// The last marker on the line decides: BEGIN ... END on one line (a JSON string) leaves no
-/// block open, END ... BEGIN (two key files joined without a newline) opens the next.
+// The last marker on the line decides: BEGIN ... END on one line (a JSON string) leaves no
+// block open, END ... BEGIN (two key files joined without a newline) opens the next.
 fn private_key_open_after(text: &str) -> Option<bool> {
     let last_start = |regex: &Regex| regex.find_iter(text).last().map(|m| m.start());
     match (last_start(&PRIVATE_KEY_BEGIN), last_start(&PRIVATE_KEY_END)) {
@@ -175,7 +175,7 @@ pub(super) fn detect_todo_and_fixme_comments(
     (todos, fixmes)
 }
 
-/// Left word boundary: a match inside eprintln!( must not count as println!(.
+// Left word boundary: a match inside eprintln!( must not count as println!(.
 fn contains_word_boundary(line: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return false;
@@ -217,8 +217,8 @@ pub(super) fn detect_debug_code(
         .collect()
 }
 
-/// Judged on the matched text, not the line: a skip marker anywhere on the line
-/// (password = "hunter2hunter2"  # ${) would otherwise defeat detection (#77).
+// Judged on the matched text, not the line: a skip marker anywhere on the line
+// (password = "hunter2hunter2"  # ${) would otherwise defeat detection (#77).
 fn skip_pattern_within_match(matched: &str) -> bool {
     SECRET_SKIP_PATTERNS.iter().any(|p| matched.contains(p))
 }
@@ -232,8 +232,8 @@ const PLACEHOLDER_WORDS: &[&str] = &[
     "replace",
 ];
 
-/// Token-shaped patterns have no key/value groups and are never excused (the documented
-/// AKIAIOSFODNN7EXAMPLE must still be reported).
+// Token-shaped patterns have no key/value groups and are never excused (the documented
+// AKIAIOSFODNN7EXAMPLE must still be reported).
 fn is_placeholder_value(caps: &regex::Captures<'_>) -> bool {
     let (Some(key), Some(value)) = (caps.name("key"), caps.name("value")) else {
         return false;
@@ -283,8 +283,8 @@ pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<P
         .collect()
 }
 
-/// Not the marks LRM/RLM/ALM (U+200E, U+200F, U+061C): they only place neutral punctuation and
-/// appear in ordinary right-to-left text.
+// Not the marks LRM/RLM/ALM (U+200E, U+200F, U+061C): they only place neutral punctuation and
+// appear in ordinary right-to-left text.
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
@@ -301,9 +301,9 @@ pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Pro
         .collect()
 }
 
-/// Superset of fix::ZERO_WIDTH_CHARS (enforced by a test). Stripping can switch a match off
-/// (U+000B/000C/0085/2028/2029 are regex \s, which bearer\s+ needs), so callers match the raw
-/// line as well. Not char::is_control(): it would also strip \t, merging tokens a tab separates.
+// Superset of fix::ZERO_WIDTH_CHARS (enforced by a test). Stripping can switch a match off
+// (U+000B/000C/0085/2028/2029 are regex \s, which bearer\s+ needs), so callers match the raw
+// line as well. Not char::is_control(): it would also strip \t, merging tokens a tab separates.
 fn is_mask_ignorable(c: char) -> bool {
     matches!(c,
         '\u{00}'..='\u{08}' | '\u{0B}'..='\u{0C}' | '\u{0E}'..='\u{1F}' | '\u{7F}'..='\u{9F}'
@@ -325,12 +325,10 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Ignores SECRET_SKIP_PATTERNS and placeholder values: they only decide whether a match is
-/// reported, never whether a diff shows raw secret-shaped text (#77). Invisible characters are
-/// stripped regardless of --keep-zero-width, and the raw line is matched too (see
-/// is_mask_ignorable). A private key is masked as a block, BEGIN through END, since only the
-/// BEGIN line matches a pattern; with no END it runs to the end of the content (over-masks
-/// rather than leaks).
+// Ignores SECRET_SKIP_PATTERNS and placeholder values: they only decide whether a match is
+// reported, never whether a diff shows raw secret-shaped text (#77). A private key is masked as
+// a block, BEGIN through END, since only the BEGIN line matches a pattern; with no END it runs
+// to the end of the content (over-masks rather than leaks).
 pub(super) fn mask_secret_lines(content: &str) -> String {
     let patterns = &*SECRET_PATTERNS;
     let mut out = String::with_capacity(content.len());

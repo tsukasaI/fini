@@ -34,9 +34,9 @@ use std::time::SystemTime;
 
 const BINARY_CHECK_SIZE: usize = 8192;
 
-/// Chunked, not all at once: a changed file's original and normalized content are held until
-/// applied, so memory is bounded by CHUNK_SIZE * avg file size. 256 keeps that in the low tens of
-/// MB for typical source files.
+// Chunked, not all at once: a changed file's original and normalized content are held until
+// applied, so memory is bounded by CHUNK_SIZE * avg file size. 256 keeps that in the low tens of
+// MB for typical source files.
 const CHUNK_SIZE: usize = 256;
 
 pub(crate) fn is_binary(content: &[u8]) -> bool {
@@ -262,7 +262,7 @@ fn apply_outcome(
                         return Ok(());
                     }
                 }
-                // Counted even when not written (--diff); print_summary words it accordingly.
+                // Counted even when not written (--diff).
                 result.files_fixed += 1;
             }
             output::print_fix_result(
@@ -393,8 +393,8 @@ fn record_suppressed(
     Ok(())
 }
 
-/// Not fs::write: temp file + fsync + rename, so a crash mid-write never truncates the original
-/// (issue #35).
+// Not fs::write: temp file + fsync + rename, so a crash mid-write never truncates the original
+// (issue #35).
 fn write_atomic(
     path: &Path,
     content: &str,

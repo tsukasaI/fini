@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Version-validation cases: issue #90.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
