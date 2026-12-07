@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -11,6 +11,8 @@ pub(crate) fn write_atomic(
     read_modified: Option<SystemTime>,
     read_len: u64,
 ) -> io::Result<()> {
+    use std::io::Write;
+
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::other(

@@ -6,12 +6,11 @@ use crate::normalize::{
 use crate::output;
 use crate::output::OutputContext;
 use crate::output::OutputMode;
-use crate::progress;
+use crate::progress::{self, Progress};
 use crate::read_gate::read_gated;
 use crate::read_gate::SkipReason;
-use crate::walker::walk_paths;
+use crate::walker;
 
-use rayon::prelude::*;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +39,7 @@ impl Config {
     }
 }
 
+#[derive(Default)]
 pub struct RunResult {
     pub files_fixed: usize,
     pub files_with_problems: usize,
@@ -52,10 +52,12 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    #[must_use]
     pub fn has_problems(&self) -> bool {
         self.files_with_problems > 0
     }
 
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.errors > 0
     }
@@ -116,18 +118,11 @@ impl FixKindHintSource {
 }
 
 pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result<RunResult> {
-    let mut result = RunResult {
-        files_fixed: 0,
-        files_with_problems: 0,
-        warnings: 0,
-        errors: 0,
-        skipped: 0,
-        suppressed: 0,
-        suppressed_secrets: 0,
-        excluded_arguments: 0,
-    };
+    use rayon::prelude::*;
 
-    let walked = walk_paths(
+    let mut result = RunResult::default();
+
+    let walked = walker::walk_paths(
         paths,
         &config.exclude_patterns,
         config.include_hidden.into(),
@@ -166,7 +161,12 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     }
 
     let mut fix_kind_hint = FixKindHintSource::default();
-    let bar = progress::progress_bar(file_paths.len() as u64, ctx.show_progress);
+    let progress = if ctx.show_progress {
+        Progress::Shown
+    } else {
+        Progress::Hidden
+    };
+    let bar = progress::bar(file_paths.len() as u64, progress);
 
     for chunk in file_paths.chunks(CHUNK_SIZE) {
         let outcomes: Vec<(&Path, FileOutcome)> = chunk
