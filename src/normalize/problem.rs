@@ -123,11 +123,22 @@ mod tests {
     fn test_fix_kind_ids_match_ignore_id_split() {
         let kinds = all_kinds();
         let fix_ids: Vec<&str> = kinds.iter().filter_map(ProblemKind::fix_id).collect();
-        assert_eq!(FIX_KIND_IDS.to_vec(), fix_ids);
+        assert_eq!(
+            FIX_KIND_IDS.to_vec(),
+            fix_ids,
+            "the fix kinds in the walk must be exactly FIX_KIND_IDS in order: {fix_ids:?}"
+        );
         for kind in &kinds {
-            assert_ne!(kind.fix_id().is_some(), kind.ignore_id().is_some());
+            assert_ne!(
+                kind.fix_id().is_some(),
+                kind.ignore_id().is_some(),
+                "every kind must be exactly one of fix-only or ignorable: {kind:?}"
+            );
             if let Some(id) = kind.ignore_id() {
-                assert!(!is_fix_kind_id(id), "{id}");
+                assert!(
+                    !is_fix_kind_id(id),
+                    "an ignorable kind id must not be listed as a fix kind id: {id}"
+                );
                 assert!(FIX_KIND_IGNORE_HINT.contains(id), "hint omits {id}");
             }
         }
@@ -135,7 +146,13 @@ mod tests {
 
     #[test]
     fn test_fix_kind_hint_says_cannot_be_suppressed() {
-        assert!(FIX_KIND_IGNORE_HINT.contains("cannot be suppressed"));
-        assert!(!FIX_KIND_IGNORE_HINT.contains("always applied"));
+        assert!(
+            FIX_KIND_IGNORE_HINT.contains("cannot be suppressed"),
+            "the hint must tell users fix kinds cannot be suppressed"
+        );
+        assert!(
+            !FIX_KIND_IGNORE_HINT.contains("always applied"),
+            "the hint must not claim fix kinds are always applied"
+        );
     }
 }
