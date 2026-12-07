@@ -225,7 +225,7 @@ fn test_multiple_files() {
 
 #[test]
 fn test_many_files_preserve_order_and_identity_across_chunks() {
-    // More files than CHUNK_SIZE (src/lib.rs) so the run spans several chunks. Explicit CLI
+    // More files than CHUNK_SIZE (src/scan.rs) so the run spans several chunks. Explicit CLI
     // args, not a directory walk: walk order is filesystem-dependent.
     let dir = TempDir::new().unwrap();
     let file_count = 600;
