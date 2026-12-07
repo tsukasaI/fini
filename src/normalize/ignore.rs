@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{is_fix_kind_id, ProblemKind};
+use super::ProblemKind;
 
 const DIRECTIVE: &str = "fini:ignore";
 const NEXT_LINE_DIRECTIVE: &str = "fini:ignore-next-line";
@@ -9,9 +9,16 @@ pub(super) fn directive_start(line: &str) -> Option<usize> {
     line.find(DIRECTIVE)
 }
 
+// `All` is not an empty `Only`: an empty set suppresses nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IgnoredKinds {
+    All,
+    Only(HashSet<String>),
+}
+
+#[derive(Default)]
 pub(super) struct IgnoreMap {
-    // None = ignore all kinds, not an empty set.
-    ignores: HashMap<usize, Option<HashSet<String>>>,
+    ignores: HashMap<usize, IgnoredKinds>,
     fix_kinds_only_directive: bool,
 }
 
@@ -32,30 +39,27 @@ impl IgnoreMap {
         };
         match self.ignores.get(&line) {
             None => false,
-            Some(None) => true,
-            Some(Some(set)) => set.contains(id),
+            Some(IgnoredKinds::All) => true,
+            Some(IgnoredKinds::Only(set)) => set.contains(id),
         }
     }
 
-    fn insert(&mut self, line: usize, kinds: Option<HashSet<String>>) {
-        // Not None for a vacant slot (see the field).
+    fn insert(&mut self, line: usize, kinds: IgnoredKinds) {
+        // A vacant slot starts as an empty `Only`, not `All`.
         let slot = self
             .ignores
             .entry(line)
-            .or_insert_with(|| Some(HashSet::new()));
+            .or_insert_with(|| IgnoredKinds::Only(HashSet::new()));
         match (slot, kinds) {
-            (Some(existing), Some(new)) => existing.extend(new),
-            (slot, None) => *slot = None,
-            (None, Some(_)) => {}
+            (IgnoredKinds::Only(existing), IgnoredKinds::Only(new)) => existing.extend(new),
+            (slot, IgnoredKinds::All) => *slot = IgnoredKinds::All,
+            (IgnoredKinds::All, IgnoredKinds::Only(_)) => {}
         }
     }
 }
 
 pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> IgnoreMap {
-    let mut map = IgnoreMap {
-        ignores: HashMap::new(),
-        fix_kinds_only_directive: false,
-    };
+    let mut map = IgnoreMap::default();
 
     for (idx, line) in content.lines().enumerate() {
         let line_num = line_map[idx];
@@ -78,11 +82,10 @@ pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> Igno
                 DIRECTIVE.len()
             },
         );
-        if kinds
-            .as_ref()
-            .is_some_and(|k| k.iter().all(|id| is_fix_kind_id(id)))
-        {
-            map.fix_kinds_only_directive = true;
+        if let IgnoredKinds::Only(ids) = &kinds {
+            if ids.iter().all(|id| super::is_fix_kind_id(id)) {
+                map.fix_kinds_only_directive = true;
+            }
         }
         if is_next_line {
             // Same kind restriction on the directive's own line as on the
@@ -103,7 +106,7 @@ const COMMENT_TERMINATORS: [&str; 5] = ["*/", "-->", "#}", "*)", "%>"];
 // one unknown kind, which suppresses nothing. Not "all kinds": "fini:ignore: todo", a mention
 // inside a string, or a reason without "--" would then suppress every detection on the line, a
 // secret included.
-fn parse_kind_list(line: &str, offset: usize) -> Option<HashSet<String>> {
+fn parse_kind_list(line: &str, offset: usize) -> IgnoredKinds {
     let after_directive = line[offset..].trim();
     let mut kinds = HashSet::new();
     let mut rest = after_directive;
@@ -134,20 +137,24 @@ fn parse_kind_list(line: &str, offset: usize) -> Option<HashSet<String>> {
             .iter()
             .any(|terminator| rest.starts_with(terminator));
     if !list_is_complete {
-        return Some(HashSet::from([after_directive.to_lowercase()]));
+        return IgnoredKinds::Only(HashSet::from([after_directive.to_lowercase()]));
     }
-    (!kinds.is_empty()).then_some(kinds)
+    if kinds.is_empty() {
+        IgnoredKinds::All
+    } else {
+        IgnoredKinds::Only(kinds)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::identity_line_map;
+    use crate::normalize;
 
     #[test]
     fn ignore_all_same_line() {
         let content = "// TODO: fix this fini:ignore\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
     }
@@ -155,7 +162,7 @@ mod tests {
     #[test]
     fn ignore_selective_same_line() {
         let content = "console.log('x'); // TODO: fix fini:ignore debug\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(
             1,
             &ProblemKind::DebugCode {
@@ -168,7 +175,7 @@ mod tests {
     #[test]
     fn ignore_multiple_kinds() {
         let content = "// fini:ignore todo,debug,secret\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "dbg!(" }));
         assert!(map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
@@ -178,7 +185,7 @@ mod tests {
     #[test]
     fn ignore_kinds_with_spaces() {
         let content = "// fini:ignore todo , debug\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
     }
@@ -186,7 +193,7 @@ mod tests {
     #[test]
     fn ignore_next_line_all() {
         let content = "// fini:ignore-next-line\n// TODO: fix this\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(map.is_ignored(2, &ProblemKind::TodoComment));
         assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "dbg!(" }));
@@ -195,7 +202,7 @@ mod tests {
     #[test]
     fn ignore_next_line_selective() {
         let content = "# fini:ignore-next-line debug,secret\nprint('hello')\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
         assert!(map.is_ignored(2, &ProblemKind::SecretPattern { hint: "key" }));
         assert!(!map.is_ignored(2, &ProblemKind::TodoComment));
@@ -204,28 +211,28 @@ mod tests {
     #[test]
     fn hash_comment_style() {
         let content = "# TODO: something fini:ignore\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
     }
 
     #[test]
     fn block_comment_style() {
         let content = "/* TODO: something fini:ignore */\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
     }
 
     #[test]
     fn html_comment_style() {
         let content = "<!-- TODO: something fini:ignore -->\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
     }
 
     #[test]
     fn block_comment_selective() {
         let content = "/* fini:ignore todo */\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(!map.is_ignored(1, &ProblemKind::FixmeComment));
     }
@@ -238,7 +245,7 @@ mod tests {
             "<%# TODO: x fini:ignore %>\n",
             "# TODO: x fini:ignore -- kept on purpose\n",
         ] {
-            let map = parse_ignore_directives(content, &identity_line_map(content));
+            let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
             assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
             assert!(
                 map.is_ignored(1, &ProblemKind::FixmeComment),
@@ -254,7 +261,7 @@ mod tests {
             "{# TODO: x fini:ignore todo #}\n",
             "(* TODO: x fini:ignore todo, debug *)\n",
         ] {
-            let map = parse_ignore_directives(content, &identity_line_map(content));
+            let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
             assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
             assert!(
                 !map.is_ignored(1, &ProblemKind::FixmeComment),
@@ -266,7 +273,7 @@ mod tests {
     #[test]
     fn second_kind_before_a_terminator_is_read() {
         let content = "(* TODO: x fini:ignore todo, debug *)\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
     }
 
@@ -281,7 +288,7 @@ mod tests {
             "token = x # fini:ignore todo debug\n",
             "token = x # fini:ignore\u{202E} todo\n",
         ] {
-            let map = parse_ignore_directives(content, &identity_line_map(content));
+            let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
             for kind in [
                 ProblemKind::SecretPattern { hint: "key" },
                 ProblemKind::TodoComment,
@@ -300,7 +307,7 @@ mod tests {
             "/* TODO: x fini:ignore todo*/\n",
             "# TODO: x fini:ignore todo--\n",
         ] {
-            let map = parse_ignore_directives(content, &identity_line_map(content));
+            let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
             assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
             assert!(
                 !map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }),
@@ -312,7 +319,7 @@ mod tests {
     #[test]
     fn comma_inside_a_reason_does_not_name_a_kind() {
         let content = "# TODO: x fini:ignore todo -- legacy, secret rotation pending\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(!map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
     }
@@ -320,14 +327,14 @@ mod tests {
     #[test]
     fn unknown_first_word_still_suppresses_nothing() {
         let content = "// TODO: x fini:ignore tood\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(!map.is_ignored(1, &ProblemKind::TodoComment));
     }
 
     #[test]
     fn directive_line_self_suppresses() {
         let content = "// fini:ignore-next-line todo\nsome code\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(!map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
     }
@@ -335,14 +342,14 @@ mod tests {
     #[test]
     fn unknown_kind_silently_ignored() {
         let content = "// fini:ignore unknown,todo\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
     }
 
     #[test]
     fn ignore_next_line_at_end_of_file() {
         let content = "// fini:ignore-next-line\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(1, &ProblemKind::TodoComment));
         assert!(map.is_ignored(2, &ProblemKind::TodoComment));
     }
@@ -350,7 +357,7 @@ mod tests {
     #[test]
     fn multiple_directives_merge() {
         let content = "// fini:ignore-next-line todo\n// FIXME: broken fini:ignore fixme\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(2, &ProblemKind::TodoComment));
         assert!(map.is_ignored(2, &ProblemKind::FixmeComment));
         assert!(!map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
@@ -359,7 +366,7 @@ mod tests {
     #[test]
     fn ignore_all_wins_over_selective() {
         let content = "// fini:ignore-next-line\n// TODO: fix fini:ignore todo\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(2, &ProblemKind::TodoComment));
         assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
     }
@@ -367,7 +374,7 @@ mod tests {
     #[test]
     fn no_directives_returns_empty() {
         let content = "// just a comment\nfn main() {}\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_empty());
     }
 
@@ -381,7 +388,7 @@ mod tests {
             ProblemKind::ExcessiveBlankLines { found: 5, limit: 2 },
         ];
         let content = "x fini:ignore fullwidth,zero-width,code-block,leading-blanks,blank-lines\ny fini:ignore\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         for kind in &kinds {
             assert!(!map.is_ignored(1, kind), "selective: {kind:?}");
             assert!(!map.is_ignored(2, kind), "ignore-all: {kind:?}");
@@ -392,7 +399,7 @@ mod tests {
     #[test]
     fn fix_kinds_only_directive_flag() {
         let flagged = |content: &str| {
-            parse_ignore_directives(content, &identity_line_map(content))
+            parse_ignore_directives(content, &normalize::identity_line_map(content))
                 .has_fix_kinds_only_directive()
         };
         assert!(flagged("x fini:ignore fullwidth\n"));
@@ -405,12 +412,11 @@ mod tests {
 
     #[test]
     fn insert_merges_all_kind_combinations() {
-        let set = |ids: &[&str]| Some(ids.iter().map(|s| s.to_string()).collect::<HashSet<_>>());
-        let merged = |first: Option<HashSet<String>>, second: Option<HashSet<String>>| {
-            let mut map = IgnoreMap {
-                ignores: HashMap::new(),
-                fix_kinds_only_directive: false,
-            };
+        let set = |ids: &[&str]| {
+            IgnoredKinds::Only(ids.iter().map(|s| s.to_string()).collect::<HashSet<_>>())
+        };
+        let merged = |first: IgnoredKinds, second: IgnoredKinds| {
+            let mut map = IgnoreMap::default();
             map.insert(1, first);
             map.insert(1, second);
             map.ignores.remove(&1).unwrap()
@@ -419,16 +425,19 @@ mod tests {
             merged(set(&["todo"]), set(&["fixme"])),
             set(&["todo", "fixme"])
         );
-        assert_eq!(merged(set(&["todo"]), None), None);
-        assert_eq!(merged(None, set(&["todo"])), None);
-        assert_eq!(merged(None, None), None);
+        assert_eq!(merged(set(&["todo"]), IgnoredKinds::All), IgnoredKinds::All);
+        assert_eq!(merged(IgnoredKinds::All, set(&["todo"])), IgnoredKinds::All);
+        assert_eq!(
+            merged(IgnoredKinds::All, IgnoredKinds::All),
+            IgnoredKinds::All
+        );
     }
 
     #[test]
     fn line_length_ignore() {
         let content =
             "let x = \"a very long string that exceeds the limit\"; // fini:ignore line-length\n";
-        let map = parse_ignore_directives(content, &identity_line_map(content));
+        let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
         assert!(map.is_ignored(
             1,
             &ProblemKind::LongLine {

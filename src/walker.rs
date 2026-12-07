@@ -11,6 +11,22 @@ pub struct Walked {
     pub excluded_arguments: Vec<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hidden {
+    Skip,
+    Include,
+}
+
+impl From<bool> for Hidden {
+    fn from(include_hidden: bool) -> Self {
+        if include_hidden {
+            Hidden::Include
+        } else {
+            Hidden::Skip
+        }
+    }
+}
+
 // Exclude patterns are matched relative to the cwd for every argument inside it; an argument
 // outside it anchors them at itself (a file argument, at its directory).
 //
@@ -20,33 +36,28 @@ pub struct Walked {
 pub fn walk_paths(
     paths: &[String],
     exclude_patterns: &[String],
-    include_hidden: bool,
+    hidden: Hidden,
 ) -> io::Result<Walked> {
     let canonical_cwd = std::env::current_dir().and_then(fs::canonicalize).ok();
-    walk_paths_from(
-        canonical_cwd.as_deref(),
-        paths,
-        exclude_patterns,
-        include_hidden,
-    )
+    walk_paths_from(canonical_cwd.as_deref(), paths, exclude_patterns, hidden)
 }
 
 fn walk_paths_from(
     canonical_cwd: Option<&Path>,
     paths: &[String],
     exclude_patterns: &[String],
-    include_hidden: bool,
+    hidden: Hidden,
 ) -> io::Result<Walked> {
-    let mut all_files = vec![];
-    let mut excluded_arguments = vec![];
-    let mut seen_excluded = HashSet::new();
-    let mut seen = HashSet::new();
-    let mut canon_parent_cache = HashMap::new();
+    let mut all_files: Vec<io::Result<PathBuf>> = vec![];
+    let mut excluded_arguments: Vec<PathBuf> = vec![];
+    let mut seen_excluded: HashSet<PathBuf> = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut canonical_parent_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
 
     let user_patterns: Vec<&str> = exclude_patterns.iter().map(String::as_str).collect();
     let argument_excludes = build_excludes(&user_patterns)?;
     let mut walk_patterns = user_patterns;
-    if include_hidden {
+    if hidden == Hidden::Include {
         // No trailing slash: a worktree or submodule checkout has
         // ".git" as a *file* (containing "gitdir: ..."), not a
         // directory, and a directory-only pattern wouldn't match it.
@@ -55,16 +66,7 @@ fn walk_paths_from(
     let walk_excludes = build_excludes(&walk_patterns)?;
 
     for path in paths {
-        // WalkBuilder follows a symlinked directory root before any per-entry policy, so its
-        // target (possibly outside the tree) would be walked and rewritten (#91). Probe the
-        // Components-normalized path: a trailing "/" or "/." makes lstat resolve through the
-        // link. Only a root that names the link directly is guarded; "link/sub" is not.
-        let probe = Path::new(path).components().as_path();
-        let is_symlinked_dir_root = fs::symlink_metadata(probe)
-            .map(|m| m.is_symlink())
-            .unwrap_or(false)
-            && fs::metadata(probe).map(|m| m.is_dir()).unwrap_or(false);
-        if is_symlinked_dir_root {
+        if is_symlinked_dir_root(path) {
             all_files.push(Err(io::Error::other(format!(
                 "{path}: refusing to walk a symlinked directory root (pass its target directly if that's intended)"
             ))));
@@ -73,12 +75,12 @@ fn walk_paths_from(
 
         let root = Path::new(path);
         let anchored_root = canonical_cwd
-            .and_then(|cwd| cwd_relative(root, cwd, &mut canon_parent_cache))
+            .and_then(|cwd| cwd_relative(root, cwd, &mut canonical_parent_cache))
             .unwrap_or_default();
         if is_excluded_argument(root, &anchored_root, argument_excludes.as_ref()) {
             // Not keyed on the typed text: `vendor`, `./vendor` and `vendor/`
             // are one argument given three times, as for files (issue #81).
-            let location = canonical_location(root, &mut canon_parent_cache)
+            let location = canonical_location(root, &mut canonical_parent_cache)
                 .unwrap_or_else(|| root.to_path_buf());
             if seen_excluded.insert(location) {
                 excluded_arguments.push(root.to_path_buf());
@@ -95,7 +97,7 @@ fn walk_paths_from(
         builder
             // --hidden does not override git_ignore/git_global/git_exclude: a user's own or
             // global ignore (often listing ".env") still hides a file. Deliberate (#101).
-            .hidden(!include_hidden)
+            .hidden(hidden == Hidden::Skip)
             // Only effective inside a git repository (require_git defaults to true): a git
             // archive export or tarball ignores its .gitignore files. Deliberate (#86, #105).
             .git_ignore(true)
@@ -113,43 +115,23 @@ fn walk_paths_from(
             });
         }
 
-        for entry in builder.build() {
-            match entry {
-                Ok(entry) => {
-                    // Symlinks too: process_file reports each as skipped; filtering them out
-                    // here would leave no trace.
-                    let file_type = entry.file_type();
-                    let is_file_or_symlink =
-                        file_type.is_some_and(|ft| ft.is_file() || ft.is_symlink());
-                    // A link to a directory is not a directory entry, so a
-                    // directory-only pattern (`vendor/`) did not filter it
-                    // above. An excluded path must not be reported as
-                    // "skipped, not inspected".
-                    let is_excluded_dir_link = file_type.is_some_and(|ft| ft.is_symlink())
-                        && excludes.matches(entry.path(), true)
-                        && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
-                    if is_file_or_symlink && !is_excluded_dir_link {
-                        let entry_path = entry.into_path();
-                        if seen.insert(dedup_key(&entry_path, &mut canon_parent_cache)) {
-                            all_files.push(Ok(entry_path));
-                        }
-                    }
-                }
-                Err(e) => {
-                    all_files.push(Err(io::Error::other(e.to_string())));
-                }
-            }
-        }
+        collect_walk_entries(
+            &builder,
+            &excludes,
+            &mut seen,
+            &mut canonical_parent_cache,
+            &mut all_files,
+        );
 
         // Known gap: a .ignore file (as opposed to .gitignore) is not consulted, so a tracked
         // file it excludes is still rescued.
         if root.is_dir() {
             rescue_tracked_files(
                 root,
-                include_hidden,
+                hidden,
                 &excludes,
                 &mut seen,
-                &mut canon_parent_cache,
+                &mut canonical_parent_cache,
                 &mut all_files,
             );
         }
@@ -159,6 +141,52 @@ fn walk_paths_from(
         entries: all_files,
         excluded_arguments,
     })
+}
+
+// WalkBuilder follows a symlinked directory root before any per-entry policy, so its
+// target (possibly outside the tree) would be walked and rewritten (#91). Probe the
+// Components-normalized path: a trailing "/" or "/." makes lstat resolve through the
+// link. Only a root that names the link directly is guarded; "link/sub" is not.
+fn is_symlinked_dir_root(path: &str) -> bool {
+    let probe = Path::new(path).components().as_path();
+    fs::symlink_metadata(probe).is_ok_and(|m| m.is_symlink())
+        && fs::metadata(probe).is_ok_and(|m| m.is_dir())
+}
+
+fn collect_walk_entries(
+    builder: &WalkBuilder,
+    excludes: &AnchoredExcludes,
+    seen: &mut HashSet<PathBuf>,
+    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    all_files: &mut Vec<io::Result<PathBuf>>,
+) {
+    for entry in builder.build() {
+        match entry {
+            Ok(entry) => {
+                // Symlinks too: process_file reports each as skipped; filtering them out
+                // here would leave no trace.
+                let file_type = entry.file_type();
+                let is_file_or_symlink =
+                    file_type.is_some_and(|ft| ft.is_file() || ft.is_symlink());
+                // A link to a directory is not a directory entry, so a
+                // directory-only pattern (`vendor/`) did not filter it
+                // above. An excluded path must not be reported as
+                // "skipped, not inspected".
+                let is_excluded_dir_link = file_type.is_some_and(|ft| ft.is_symlink())
+                    && excludes.matches(entry.path(), true)
+                    && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
+                if is_file_or_symlink && !is_excluded_dir_link {
+                    let entry_path = entry.into_path();
+                    if seen.insert(dedup_key(&entry_path, canonical_parent_cache)) {
+                        all_files.push(Ok(entry_path));
+                    }
+                }
+            }
+            Err(e) => {
+                all_files.push(Err(io::Error::other(e)));
+            }
+        }
+    }
 }
 
 fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
@@ -189,9 +217,9 @@ fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
 fn cwd_relative(
     argument: &Path,
     canonical_cwd: &Path,
-    canon_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
 ) -> Option<PathBuf> {
-    canonical_location(argument, canon_parent_cache)?
+    canonical_location(argument, canonical_parent_cache)?
         .strip_prefix(canonical_cwd)
         .ok()
         .map(Path::to_path_buf)
@@ -200,10 +228,10 @@ fn cwd_relative(
 
 fn canonical_location(
     argument: &Path,
-    canon_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
 ) -> Option<PathBuf> {
     if argument.file_name().is_some() {
-        Some(dedup_key(argument, canon_parent_cache))
+        Some(dedup_key(argument, canonical_parent_cache))
     } else {
         // Not `dedup_key`: for `.`, `..` or `src/..` it has no final
         // component to keep and would return the parent it resolved.
@@ -298,66 +326,71 @@ impl AnchoredExcludes {
 
 // Any component, not just the file name: the walk (builder.hidden) skips everything under a
 // dotdir too.
-fn has_hidden_component(rel: &Path) -> bool {
-    rel.components()
+fn has_hidden_component(relative: &Path) -> bool {
+    relative
+        .components()
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
 fn rescue_tracked_files(
     root: &Path,
-    include_hidden: bool,
+    hidden: Hidden,
     excludes: &AnchoredExcludes,
     seen: &mut HashSet<PathBuf>,
-    canon_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
     all_files: &mut Vec<io::Result<PathBuf>>,
 ) {
-    for rel in git_tracked_files_relative(root) {
+    for relative in git_tracked_files_relative(root) {
         // A hand-crafted .git/index (git validates paths on add, not on read) can hold an
         // absolute path or "..": root.join() on an absolute path discards root, so reject
         // anything but plain components first.
-        if !is_plain_relative_path(&rel) {
+        if !is_plain_relative_path(&relative) {
             continue;
         }
 
-        if !include_hidden && has_hidden_component(&rel) {
+        if hidden == Hidden::Skip && has_hidden_component(&relative) {
             continue;
         }
 
-        let abs = root.join(&rel);
+        let absolute = root.join(&relative);
 
-        let key = dedup_key(&abs, canon_parent_cache);
+        let key = dedup_key(&absolute, canonical_parent_cache);
         if seen.contains(&key) {
             continue;
         }
 
-        // The primary walk prunes an excluded directory before testing any
-        // file under it, and never descends a symlinked directory (issue
-        // #35). Both are properties of the path, so check every ancestor
-        // between the file and root, not just the file path.
-        let ancestor_blocked = abs.ancestors().skip(1).take_while(|a| *a != root).any(|a| {
-            fs::symlink_metadata(a)
-                .map(|m| m.is_symlink())
-                .unwrap_or(true)
-                || excludes.matches(a, true)
-        });
-        if ancestor_blocked {
+        if is_ancestor_blocked(&absolute, root, excludes) {
             continue;
         }
-        if excludes.matches(&abs, false) {
+        if excludes.matches(&absolute, false) {
             continue;
         }
 
         // symlink_metadata (not metadata): the primary walk never follows
         // symlinks into content outside the tree (issue #35), so neither
         // may this rescue.
-        let is_file = fs::symlink_metadata(&abs)
-            .map(|m| m.is_file())
-            .unwrap_or(false);
+        let is_file = fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_file());
         if is_file {
             seen.insert(key);
-            all_files.push(Ok(abs));
+            all_files.push(Ok(absolute));
         }
     }
+}
+
+// The primary walk prunes an excluded directory before testing any
+// file under it, and never descends a symlinked directory (issue
+// #35). Both are properties of the path, so check every ancestor
+// between the file and root, not just the file path.
+fn is_ancestor_blocked(absolute: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
+    for ancestor in absolute.ancestors().skip(1).take_while(|a| *a != root) {
+        let is_symlink_or_unreadable = fs::symlink_metadata(ancestor)
+            .map(|m| m.is_symlink())
+            .unwrap_or(true);
+        if is_symlink_or_unreadable || excludes.matches(ancestor, true) {
+            return true;
+        }
+    }
+    false
 }
 
 // GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
@@ -371,18 +404,18 @@ const GIT_ENV_TO_STRIP: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-fn strip_inherited_git_env(cmd: &mut Command) {
+fn strip_inherited_git_env(command: &mut Command) {
     for var in GIT_ENV_TO_STRIP {
-        cmd.env_remove(var);
+        command.env_remove(var);
     }
 }
 
 // Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
 // because this security fallback must fail loud, not silently disable itself.
 fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
-    let mut cmd = Command::new("git");
-    strip_inherited_git_env(&mut cmd);
-    let output = cmd
+    let mut command = Command::new("git");
+    strip_inherited_git_env(&mut command);
+    let output = command
         // A repo-local .git/config could otherwise run an arbitrary
         // core.fsmonitor hook, or ls-files could block on an index lock;
         // this call is a read-only supplement to the walk, not something
@@ -428,8 +461,10 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn is_plain_relative_path(rel: &Path) -> bool {
-    rel.components().all(|c| matches!(c, Component::Normal(_)))
+fn is_plain_relative_path(relative: &Path) -> bool {
+    relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
 }
 
 // Not unified with config::file::has_git_marker (see the comment there). An empty .git directory
@@ -465,14 +500,14 @@ fn dedup_key(path: &Path, cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> Path
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let canon_parent = cache
+    let canonical_parent = cache
         .entry(parent.to_path_buf())
         .or_insert_with(|| parent.canonicalize().ok())
-        .clone();
-    match canon_parent {
-        Some(canon_parent) => match path.file_name() {
-            Some(name) => canon_parent.join(name),
-            None => canon_parent,
+        .as_deref();
+    match canonical_parent {
+        Some(canonical_parent) => match path.file_name() {
+            Some(name) => canonical_parent.join(name),
+            None => canonical_parent.to_path_buf(),
         },
         None => path.to_path_buf(),
     }
@@ -484,18 +519,30 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    fn walk_paths(
+    fn walk_results(
         paths: &[String],
         exclude_patterns: &[String],
-        include_hidden: bool,
+        hidden: Hidden,
     ) -> io::Result<Vec<io::Result<PathBuf>>> {
-        super::walk_paths(paths, exclude_patterns, include_hidden).map(|walked| walked.entries)
+        walk_paths(paths, exclude_patterns, hidden).map(|walked| walked.entries)
+    }
+
+    fn walk_ok(paths: &[String], exclude_patterns: &[String], hidden: Hidden) -> Vec<PathBuf> {
+        ok_entries(walk_paths(paths, exclude_patterns, hidden).unwrap())
+    }
+
+    fn ok_entries(walked: Walked) -> Vec<PathBuf> {
+        walked
+            .entries
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .collect()
     }
 
     fn git_command() -> Command {
-        let mut cmd = Command::new("git");
-        strip_inherited_git_env(&mut cmd);
-        cmd
+        let mut command = Command::new("git");
+        strip_inherited_git_env(&mut command);
+        command
     }
 
     fn git_init(dir: &Path) {
@@ -529,13 +576,13 @@ mod tests {
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         ];
-        let mut cmd = Command::new("git");
+        let mut command = Command::new("git");
         for var in must_strip {
-            cmd.env(var, "/nonexistent/fini-bogus");
+            command.env(var, "/nonexistent/fini-bogus");
         }
-        strip_inherited_git_env(&mut cmd);
+        strip_inherited_git_env(&mut command);
         for var in must_strip {
-            let entry = cmd.get_envs().find(|(k, _)| *k == var).unwrap();
+            let entry = command.get_envs().find(|(k, _)| *k == var).unwrap();
             assert_eq!(entry.1, None, "{var} must be removed, not passed through");
         }
 
@@ -543,7 +590,7 @@ mod tests {
         git_init(dir.path());
         fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         git_in(dir.path(), ["add", "a.txt"]);
-        let out = cmd
+        let out = command
             .arg("-C")
             .arg(dir.path())
             .args(["ls-files"])
@@ -571,7 +618,7 @@ mod tests {
         fs::write(&file_path, "hello").unwrap();
 
         let paths = vec![file_path.to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false).unwrap();
+        let files = walk_results(&paths, &[], Hidden::Skip).unwrap();
 
         assert_eq!(files.len(), 1);
         assert!(files[0].is_ok());
@@ -585,11 +632,7 @@ mod tests {
         fs::write(dir.path().join("subdir/file2.txt"), "content2").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(files.len(), 2);
     }
@@ -601,11 +644,7 @@ mod tests {
         fs::write(dir.path().join(".hidden"), "hidden").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(files.len(), 1);
         assert!(files[0].to_string_lossy().contains("visible.txt"));
@@ -618,11 +657,7 @@ mod tests {
         fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], true)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Include);
 
         assert_eq!(files.len(), 2, "{files:?}");
         assert!(files.iter().any(|f| f.to_string_lossy().contains(".env")));
@@ -642,11 +677,7 @@ mod tests {
         fs::write(dir.path().join(".fini_test_hidden_marker"), "SECRET=1").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], true)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Include);
 
         assert!(files
             .iter()
@@ -668,11 +699,7 @@ mod tests {
         fs::write(dir.path().join(".fini_test_hidden_marker"), "SECRET=1").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], true)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Include);
 
         assert!(files
             .iter()
@@ -697,11 +724,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
 
-        let without_hidden: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let without_hidden = walk_ok(&paths, &[], Hidden::Skip);
         assert!(
             !without_hidden
                 .iter()
@@ -709,11 +732,7 @@ mod tests {
             "without --hidden, a hidden tracked file stays hidden: {without_hidden:?}"
         );
 
-        let with_hidden: Vec<_> = walk_paths(&paths, &[], true)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let with_hidden = walk_ok(&paths, &[], Hidden::Include);
         assert!(
             with_hidden
                 .iter()
@@ -730,11 +749,7 @@ mod tests {
         fs::write(dir.path().join(".git/config"), "git config").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(files.len(), 1);
         assert!(!files[0].to_string_lossy().contains(".git"));
@@ -750,11 +765,7 @@ mod tests {
         fs::write(dir.path().join("ignored.txt"), "ignored").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(files
             .iter()
@@ -776,11 +787,7 @@ mod tests {
         fs::write(dir.path().join("ignored.txt"), "ignored").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(
             files
@@ -803,11 +810,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let exclude = vec!["*.min.js".to_string(), "vendor/".to_string()];
-        let files: Vec<_> = walk_paths(&paths, &exclude, false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
         assert_eq!(files.len(), 1);
         assert!(files[0].to_string_lossy().contains("main.rs"));
@@ -822,11 +825,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let exclude = vec!["node_modules/".to_string()];
-        let files: Vec<_> = walk_paths(&paths, &exclude, false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
         assert_eq!(files.len(), 1);
         assert!(files[0].to_string_lossy().contains("app.js"));
@@ -839,15 +838,11 @@ mod tests {
             .map(|p| p.to_string_lossy().to_string())
             .collect();
         let exclude: Vec<String> = exclude.iter().map(|p| (*p).to_string()).collect();
-        walk_paths_from(Some(&cwd), &paths, &exclude, false).unwrap()
+        walk_paths_from(Some(&cwd), &paths, &exclude, Hidden::Skip).unwrap()
     }
 
     fn walk_files_from(cwd: &Path, paths: &[&Path], exclude: &[&str]) -> Vec<PathBuf> {
-        walk_from(cwd, paths, exclude)
-            .entries
-            .into_iter()
-            .map(|entry| entry.unwrap())
-            .collect()
+        ok_entries(walk_from(cwd, paths, exclude))
     }
 
     fn write_file(path: &Path) {
@@ -921,12 +916,7 @@ mod tests {
         }
         let walk = |argument: &Path, exclude: &str| -> Vec<PathBuf> {
             let paths = [argument.to_string_lossy().to_string()];
-            walk_paths_from(None, &paths, &[exclude.to_string()], false)
-                .unwrap()
-                .entries
-                .into_iter()
-                .map(|entry| entry.unwrap())
-                .collect()
+            ok_entries(walk_paths_from(None, &paths, &[exclude.to_string()], Hidden::Skip).unwrap())
         };
 
         assert_eq!(walk(&vendored, "vendor/"), vec![vendored.clone()]);
@@ -1174,11 +1164,7 @@ mod tests {
             subdir.to_string_lossy().to_string(),
             file_path.to_string_lossy().to_string(),
         ];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(
             files.len(),
@@ -1200,11 +1186,7 @@ mod tests {
             subdir.to_string_lossy().to_string(),
             format!("{}/../dupdir", subdir.to_string_lossy()),
         ];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(
             files.len(),
@@ -1226,11 +1208,7 @@ mod tests {
             link.to_string_lossy().to_string(),
             target.to_string_lossy().to_string(),
         ];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert_eq!(
             files.len(),
@@ -1250,7 +1228,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
 
         let paths = vec![link.to_string_lossy().to_string()];
-        let results: Vec<_> = walk_paths(&paths, &[], false).unwrap();
+        let results = walk_results(&paths, &[], Hidden::Skip).unwrap();
 
         assert!(
             results.iter().all(|r| r.is_err()),
@@ -1266,7 +1244,7 @@ mod tests {
         for suffix in ["/", "//", "/."] {
             let path_with_suffix = format!("{}{suffix}", link.to_string_lossy());
             let paths = vec![path_with_suffix.clone()];
-            let results: Vec<_> = walk_paths(&paths, &[], false).unwrap();
+            let results = walk_results(&paths, &[], Hidden::Skip).unwrap();
             assert!(
                 results.iter().all(|r| r.is_err()),
                 "{path_with_suffix:?} must also be refused, not walked: {results:?}"
@@ -1287,7 +1265,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let exclude = vec!["[invalid".to_string()];
-        let result = walk_paths(&paths, &exclude, false);
+        let result = walk_results(&paths, &exclude, Hidden::Skip);
 
         let err = result.expect_err("invalid glob pattern should error");
         assert!(err.to_string().contains("invalid exclude pattern"));
@@ -1304,17 +1282,17 @@ mod tests {
         fs::create_dir(&blocked_dir).unwrap();
         fs::write(blocked_dir.join("inner.txt"), "content").unwrap();
 
-        let mut perms = fs::metadata(&blocked_dir).unwrap().permissions();
-        perms.set_mode(0o000);
-        fs::set_permissions(&blocked_dir, perms.clone()).unwrap();
+        let mut permissions = fs::metadata(&blocked_dir).unwrap().permissions();
+        permissions.set_mode(0o000);
+        fs::set_permissions(&blocked_dir, permissions.clone()).unwrap();
 
         // Probe the real effect of mode 000 instead of checking the uid: root
         // (and CAP_DAC_OVERRIDE) can still read the directory, leaving nothing
         // to exercise. Outside CI, skip with a reason; under CI, fall through
         // and fail so a permissive runner cannot silently drop this check.
         if fs::read_dir(&blocked_dir).is_ok() && std::env::var_os("CI").is_none() {
-            perms.set_mode(0o755);
-            fs::set_permissions(&blocked_dir, perms).unwrap();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&blocked_dir, permissions).unwrap();
             eprintln!(
                 "skipping test_per_entry_walk_error_does_not_abort_walk: \
                  a mode-000 directory is still readable (running as root?); \
@@ -1324,10 +1302,10 @@ mod tests {
         }
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let entries: Vec<_> = walk_paths(&paths, &[], false).unwrap();
+        let entries = walk_results(&paths, &[], Hidden::Skip).unwrap();
 
-        perms.set_mode(0o755);
-        fs::set_permissions(&blocked_dir, perms).unwrap();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&blocked_dir, permissions).unwrap();
 
         assert!(
             entries
@@ -1354,11 +1332,7 @@ mod tests {
         fs::write(dir.path().join(".gitignore"), "tracked.env\n").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(
             files.iter().any(|f| f.ends_with("tracked.env")),
@@ -1374,11 +1348,7 @@ mod tests {
         fs::write(dir.path().join("ignored.txt"), "never tracked").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(files
             .iter()
@@ -1396,11 +1366,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let exclude = vec!["tracked.env".to_string()];
-        let files: Vec<_> = walk_paths(&paths, &exclude, false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
         assert!(files.iter().all(|f| !f.ends_with("tracked.env")));
     }
@@ -1417,11 +1383,7 @@ mod tests {
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let exclude = vec!["vendor/".to_string()];
-        let files: Vec<_> = walk_paths(&paths, &exclude, false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
         assert!(
             files
@@ -1444,11 +1406,7 @@ mod tests {
         fs::write(dir.path().join(".gitignore"), ".env\n").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(
             files.iter().all(|f| !f.to_string_lossy().contains(".env")),
@@ -1469,11 +1427,7 @@ mod tests {
         fs::write(dir.path().join(".gitignore"), "link.txt\n").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(
             files.iter().all(|f| !f.ends_with("link.txt")),
@@ -1504,11 +1458,7 @@ mod tests {
         fs::write(dir.path().join(".gitignore"), "sub/\n").unwrap();
 
         let paths = vec![dir.path().to_string_lossy().to_string()];
-        let files: Vec<_> = walk_paths(&paths, &[], false)
-            .unwrap()
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let files = walk_ok(&paths, &[], Hidden::Skip);
 
         assert!(
             files

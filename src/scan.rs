@@ -127,7 +127,11 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
         excluded_arguments: 0,
     };
 
-    let walked = walk_paths(paths, &config.exclude_patterns, config.include_hidden)?;
+    let walked = walk_paths(
+        paths,
+        &config.exclude_patterns,
+        config.include_hidden.into(),
+    )?;
     result.excluded_arguments = walked.excluded_arguments.len();
     if ctx.verbose {
         for argument in &walked.excluded_arguments {
