@@ -1017,7 +1017,7 @@ mod tests {
         assert_eq!(
             walk(&vendored, "vendor/"),
             vec![vendored.clone()],
-            "without a cwd, vendor/ must not match a file argument outside the anchor"
+            "without a cwd, a file argument is matched by name only, so vendor/ above it must not exclude it"
         );
         assert_eq!(
             walk(&dir.path().join("src"), "/gen/"),
@@ -1390,7 +1390,7 @@ mod tests {
         let err = result.expect_err("invalid glob pattern should error");
         assert!(
             err.to_string().contains("invalid exclude pattern"),
-            "the error must name the invalid exclude pattern: {err}"
+            "the error must say it is an invalid exclude pattern: {err}"
         );
     }
 

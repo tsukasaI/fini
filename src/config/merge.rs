@@ -232,11 +232,8 @@ mod tests {
         let cli = CliNormalizeOptions::default();
         let config = merge_normalize_config(&cli, None);
 
-        assert!(config.detect_todos, "TODO detection must be on by default");
-        assert!(
-            config.detect_fixmes,
-            "FIXME detection must be on by default"
-        );
+        assert!(config.detect_todos, "detect_todos must default to on");
+        assert!(config.detect_fixmes, "detect_fixmes must default to on");
         assert!(config.detect_debug, "debug detection must be on by default");
         assert!(
             !config.strict_debug,
@@ -330,7 +327,7 @@ mod tests {
         );
         assert!(
             config.detect_debug,
-            "CLI no_detect_debug = false must not disable detection"
+            "CLI no_detect_debug = false must win over toml detect_debug = false"
         );
         assert!(config.strict_debug, "CLI strict_debug must win over toml");
         assert_eq!(

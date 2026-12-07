@@ -102,7 +102,7 @@ mod tests {
 
         assert!(
             color_decision(ColorChoice::Always, Some(OsStr::new("1")), false),
-            "--color=always must override NO_COLOR and a non-tty stream"
+            "--color must override NO_COLOR and a non-tty stream"
         );
     }
 }

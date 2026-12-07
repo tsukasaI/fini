@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(
             find_config_file(&parent),
             ConfigDiscovery::default(),
-            "a fini.toml in the grandparent without a git root must not be found"
+            "starting at parent, a fini.toml one level up without a git root must not be found"
         );
     }
 

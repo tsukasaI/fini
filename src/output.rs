@@ -745,7 +745,7 @@ mod tests {
         let new = format!("{SECRET_LINE}\n");
         assert!(
             hides_changes(&old, &new),
-            "masking must hide a leading-blank and trailing-whitespace change around a secret"
+            "a leading-blank and trailing-whitespace change hidden by masking around a secret must be reported"
         );
     }
 
@@ -755,7 +755,7 @@ mod tests {
         let new = format!("x = 1\n{SECRET_LINE}\n");
         assert!(
             hides_changes(&old, &new),
-            "masking must hide an EOF newline added after a secret line"
+            "an EOF newline added after a secret line and hidden by masking must be reported"
         );
     }
 
@@ -765,7 +765,7 @@ mod tests {
         let new = format!("{SECRET_LINE}\nfoo\n");
         assert!(
             hides_changes(&old, &new),
-            "masking must hide a lone-CR change inside a secret line"
+            "a lone-CR change inside a secret line and hidden by masking must be reported"
         );
     }
 

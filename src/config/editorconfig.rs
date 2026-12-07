@@ -301,11 +301,11 @@ indent_style = space
         let settings = parse_editorconfig(&config_path).unwrap();
         assert_eq!(
             settings.trim_trailing_whitespace, None,
-            "settings outside the [*] section must not apply"
+            "without a [*] section, trim_trailing_whitespace must stay unset"
         );
         assert_eq!(
             settings.insert_final_newline, None,
-            "settings outside the [*] section must not apply"
+            "without a [*] section, insert_final_newline must stay unset"
         );
     }
 
