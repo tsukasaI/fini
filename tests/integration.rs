@@ -3041,7 +3041,7 @@ fn test_issue_94() {
     let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(
         fix_output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&fix_output)
     );
     assert_eq!(
@@ -3072,7 +3072,7 @@ fn test_issue_94_fullwidth_space_trailing() {
     let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(
         fix_output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&fix_output)
     );
     assert_eq!(
@@ -3116,7 +3116,7 @@ fn test_issue_94_keep_zero_width() {
         .unwrap();
     assert!(
         fix_output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&fix_output)
     );
     assert_eq!(
@@ -3136,7 +3136,7 @@ fn test_issue_94_default_zero_width_removal_still_trims() {
     let stdout = stdout_of(&output);
     assert!(
         !output.status.success(),
-        "--check must fail when the ZWSP hides trailing whitespace: {stdout:?}"
+        "--check must fail on the exposed trailing whitespace and missing EOF newline: {stdout:?}"
     );
     assert!(
         stdout.contains("trailing whitespace"),
@@ -3147,7 +3147,7 @@ fn test_issue_94_default_zero_width_removal_still_trims() {
     let fix_output = fini_cmd().arg(&file).output().unwrap();
     assert!(
         fix_output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&fix_output)
     );
     assert_eq!(
@@ -3176,7 +3176,7 @@ fn test_default_run_leaves_emoji_zwj_sequence_intact() {
     assert_eq!(
         fix.status.code(),
         Some(0),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&fix)
     );
     assert_eq!(
@@ -3576,7 +3576,7 @@ fn test_fix_diff_lists_detections_without_empty_diff_header() {
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         "// TODO: x\n",
-        "--diff must not write the file"
+        "a detection-only file must be left unchanged"
     );
 }
 
@@ -3589,7 +3589,7 @@ fn test_fix_diff_shows_hunk_and_detections_together() {
     let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
     assert!(
         output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&output)
     );
 
@@ -3618,7 +3618,7 @@ fn test_fix_diff_masked_collapse_lists_problems_under_header() {
     let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
     assert!(
         output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&output)
     );
 
@@ -3780,7 +3780,7 @@ fn test_fix_diff_masked_collapse_without_problems_still_names_file() {
         .unwrap();
     assert!(
         output.status.success(),
-        "fix mode must exit 0: {}",
+        "fix mode fixes or reports without failing the run: {}",
         stderr_of(&output)
     );
 
@@ -4034,7 +4034,7 @@ fn test_issue_279_check_reports_bidi_control_and_fix_mode_leaves_it() {
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         BIDI_LINE,
-        "fix mode must report the bidi control without rewriting it"
+        "fix mode must leave the bidi control in place, never rewrite it"
     );
 }
 
@@ -4297,7 +4297,7 @@ fn assert_exit_2_with_error_line(output: &Output, message: &str) {
     );
     assert!(
         stderr.contains(message),
-        "the write failure must be reported on stderr: {stderr:?}"
+        "stderr must report {message:?}: {stderr:?}"
     );
     assert!(
         !stderr.contains("panicked"),
