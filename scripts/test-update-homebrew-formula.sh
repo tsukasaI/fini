@@ -39,34 +39,34 @@ run_script() {
   (cd "$FAKE_REPO" && bash scripts/update-homebrew-formula.sh "$1" "$ASSETS_DIR")
 }
 
-reset_formula
+# Sets STATUS to the exit code of run_script; stderr goes to $1, stdout is dropped.
+run_status() {
+  local errfile="$1"
+  shift
+  set +e
+  run_script "$@" >/dev/null 2>"$errfile"
+  STATUS=$?
+  set -e
+}
+
+# $1 = label for failure messages, $2 = version that must exit 2 and leave the formula untouched.
+assert_rejected() {
+  reset_formula
+  run_status /dev/null "$2"
+  [ "$STATUS" -eq 2 ] || fail "$1 '$2' did not exit 2 (got $STATUS)"
+  [ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by $1 '$2'"
+}
+
 MALICIOUS='0.5.0"; echo pwned; x="'
-set +e
-run_script "$MALICIOUS" >/dev/null 2>&1
-STATUS=$?
-set -e
-[ "$STATUS" -eq 2 ] || fail "malicious version '$MALICIOUS' did not exit 2 (got $STATUS)"
-[ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by malicious version '$MALICIOUS'"
+assert_rejected "malicious version" "$MALICIOUS"
 echo "PASS: malicious version (quote injection) rejected with exit 2, formula untouched"
 
-reset_formula
 MALICIOUS2='1.0.0; rm -rf /`'
-set +e
-run_script "$MALICIOUS2" >/dev/null 2>&1
-STATUS=$?
-set -e
-[ "$STATUS" -eq 2 ] || fail "malicious version '$MALICIOUS2' did not exit 2 (got $STATUS)"
-[ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by malicious version '$MALICIOUS2'"
+assert_rejected "malicious version" "$MALICIOUS2"
 echo "PASS: malicious version (shell metacharacters) rejected with exit 2, formula untouched"
 
 for bad in "" $'0.5.0\n' "v0.5.0"; do
-  reset_formula
-  set +e
-  run_script "$bad" >/dev/null 2>&1
-  STATUS=$?
-  set -e
-  [ "$STATUS" -eq 2 ] || fail "invalid version '$bad' did not exit 2 (got $STATUS)"
-  [ "$(cat "$FORMULA")" = "sentinel: pre-existing content" ] || fail "formula file was modified by invalid version '$bad'"
+  assert_rejected "invalid version" "$bad"
 done
 echo "PASS: empty string, trailing newline, and unstripped 'v' prefix all rejected"
 
@@ -83,10 +83,7 @@ echo "PASS: valid pre-release version '0.5.0-rc.1' accepted and embedded"
 reset_formula
 cp "$ASSETS_DIR/checksums.txt" "$WORKDIR/checksums.full"
 grep -v 'aarch64-unknown-linux-gnu' "$WORKDIR/checksums.full" > "$ASSETS_DIR/checksums.txt"
-set +e
-run_script "0.5.0" >/dev/null 2>"$WORKDIR/missing-entry.err"
-STATUS=$?
-set -e
+run_status "$WORKDIR/missing-entry.err" "0.5.0"
 cp "$WORKDIR/checksums.full" "$ASSETS_DIR/checksums.txt"
 [ "$STATUS" -eq 1 ] || fail "checksums.txt without one tarball did not exit 1 (got $STATUS)"
 # The reason, not just the exit code: `sha256sum -c` failing also exits 1.

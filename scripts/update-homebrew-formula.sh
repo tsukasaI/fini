@@ -26,7 +26,13 @@ fi
 
 # Every tarball hashed below must be listed: `-c` only checks the lines that
 # are there, so a checksums.txt missing one would leave that tarball unverified.
-for target in x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+TARGET_MAC_INTEL=x86_64-apple-darwin
+TARGET_MAC_ARM=aarch64-apple-darwin
+TARGET_LINUX_INTEL=x86_64-unknown-linux-gnu
+TARGET_LINUX_ARM=aarch64-unknown-linux-gnu
+TARGETS=("$TARGET_MAC_INTEL" "$TARGET_MAC_ARM" "$TARGET_LINUX_INTEL" "$TARGET_LINUX_ARM")
+
+for target in "${TARGETS[@]}"; do
   if ! grep -q "  fini-$target\.tar\.gz\$" "$ASSETS_DIR/checksums.txt"; then
     echo "error: checksums.txt has no entry for fini-$target.tar.gz" >&2
     exit 1
@@ -39,10 +45,10 @@ sha_for() {
   SHA256 "$ASSETS_DIR/fini-$1.tar.gz" | awk '{print $1}'
 }
 
-SHA_MAC_INTEL="$(sha_for x86_64-apple-darwin)"
-SHA_MAC_ARM="$(sha_for aarch64-apple-darwin)"
-SHA_LINUX_INTEL="$(sha_for x86_64-unknown-linux-gnu)"
-SHA_LINUX_ARM="$(sha_for aarch64-unknown-linux-gnu)"
+SHA_MAC_INTEL="$(sha_for "$TARGET_MAC_INTEL")"
+SHA_MAC_ARM="$(sha_for "$TARGET_MAC_ARM")"
+SHA_LINUX_INTEL="$(sha_for "$TARGET_LINUX_INTEL")"
+SHA_LINUX_ARM="$(sha_for "$TARGET_LINUX_ARM")"
 
 cat > "$FORMULA" <<EOF
 class Fini < Formula
@@ -53,22 +59,22 @@ class Fini < Formula
 
   on_macos do
     on_intel do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_MAC_INTEL.tar.gz"
       sha256 "$SHA_MAC_INTEL"
     end
     on_arm do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_MAC_ARM.tar.gz"
       sha256 "$SHA_MAC_ARM"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_LINUX_INTEL.tar.gz"
       sha256 "$SHA_LINUX_INTEL"
     end
     on_arm do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_LINUX_ARM.tar.gz"
       sha256 "$SHA_LINUX_ARM"
     end
   end
