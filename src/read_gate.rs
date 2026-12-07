@@ -1,7 +1,9 @@
+use std::fmt;
 use std::io::{self, Read};
 
 const BINARY_CHECK_SIZE: usize = 8192;
 
+#[must_use]
 fn is_binary(content: &[u8]) -> bool {
     let check_len = content.len().min(BINARY_CHECK_SIZE);
     content[..check_len].contains(&0)
@@ -33,6 +35,12 @@ impl SkipReason {
     #[must_use]
     pub fn counts_as_skipped(self) -> bool {
         !matches!(self, Self::Empty)
+    }
+}
+
+impl fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
     }
 }
 

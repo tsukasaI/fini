@@ -3,12 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use fini::{
-    check_editorconfig_warnings, escape_line_breaks, escape_multiline_message, generate_init_file,
-    load_configuration, merge_exclude_patterns, merge_normalize_config, run, run_stdin,
-    safe_path_display, should_use_colors, warn_config_downgrades, CliNormalizeOptions, Config,
-    Exit, OutputContext, OutputMode, StdinOptions,
-};
+use fini::{CliNormalizeOptions, Config, Exit, OutputContext, OutputMode, StdinOptions};
 
 mod sigpipe;
 
@@ -128,10 +123,10 @@ fn main() -> ExitCode {
         return handle_init();
     }
 
-    let toml_config = match load_configuration(cli.config.as_deref(), cli.quiet) {
+    let toml_config = match fini::load_configuration(cli.config.as_deref(), cli.quiet) {
         Ok(config) => config,
         Err(e) => {
-            eprintln!("Error: {}", escape_multiline_message(&e));
+            eprintln!("Error: {}", fini::escape_multiline_message(&e));
             return Exit::Error.into();
         }
     };
@@ -139,13 +134,13 @@ fn main() -> ExitCode {
     let cli_options = build_cli_options(&cli);
 
     let normalize =
-        merge_normalize_config(&cli_options, toml_config.as_ref().map(|c| &c.normalize));
+        fini::merge_normalize_config(&cli_options, toml_config.as_ref().map(|c| &c.normalize));
 
     // Must stay above the --stdin return: stdin mode loads the same config.
-    warn_config_downgrades(&normalize, &cli_options);
+    fini::warn_config_downgrades(&normalize, &cli_options);
 
     if cli.stdin {
-        return run_stdin(
+        return fini::run_stdin(
             StdinOptions {
                 check: cli.check,
                 quiet: cli.quiet,
@@ -157,7 +152,7 @@ fn main() -> ExitCode {
     }
 
     if !cli.quiet {
-        check_editorconfig_warnings();
+        fini::check_editorconfig_warnings();
     }
 
     let output_mode = if cli.quiet {
@@ -168,7 +163,7 @@ fn main() -> ExitCode {
         OutputMode::Normal
     };
 
-    let exclude_patterns = merge_exclude_patterns(
+    let exclude_patterns = fini::merge_exclude_patterns(
         &cli.exclude,
         toml_config.as_ref().and_then(|c| c.exclude.as_deref()),
     );
@@ -182,12 +177,12 @@ fn main() -> ExitCode {
         include_hidden: cli.hidden,
     };
 
-    let use_colors = should_use_colors(cli.color, cli.no_color);
+    let use_colors = fini::should_use_colors(cli.color, cli.no_color);
     let show_progress = !cli.quiet && !cli.no_progress && std::io::stdout().is_terminal();
 
     let ctx = OutputContext::new(output_mode, use_colors, cli.verbose, show_progress);
 
-    match run(&cli.paths, &config, &ctx) {
+    match fini::run(&cli.paths, &config, &ctx) {
         Ok(result) => result.exit(config.check_only).into(),
         Err(e) => {
             // Can embed a user-supplied --exclude pattern (issue #87).
@@ -196,7 +191,7 @@ fn main() -> ExitCode {
             let _ = writeln!(
                 io::stderr(),
                 "Error: {}",
-                escape_line_breaks(&e.to_string())
+                fini::escape_line_breaks(&e.to_string())
             );
             Exit::Error.into()
         }
@@ -204,9 +199,9 @@ fn main() -> ExitCode {
 }
 
 fn handle_init() -> ExitCode {
-    match generate_init_file(Path::new("")) {
+    match fini::generate_init_file(Path::new("")) {
         Ok(path) => {
-            println!("Created {}", safe_path_display(&path));
+            println!("Created {}", fini::safe_path_display(&path));
             Exit::Success.into()
         }
         Err(e) => {

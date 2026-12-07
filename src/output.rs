@@ -11,6 +11,7 @@ use std::path::Path;
 
 /// A raw line break would forge output lines: `--quiet`'s one-path-per-line contract, or a fake
 /// `Fixed: <other-file>` (issue #87).
+#[must_use]
 pub fn escape_line_breaks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in escape_terminal_controls(s).chars() {
@@ -29,6 +30,7 @@ pub fn escape_line_breaks(s: &str) -> String {
 /// Lines after the first are indented: the text can hold newlines the input's author chose (toml
 /// echoes a quoted key's `\n`), and such a line must not start at column 0, where it would read as
 /// output of its own.
+#[must_use]
 pub fn escape_multiline_message(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in escape_terminal_controls(&s.replace("\r\n", "\n"))
@@ -46,11 +48,12 @@ pub fn escape_multiline_message(s: &str) -> String {
     out
 }
 
+#[must_use]
 pub fn safe_path_display(path: &Path) -> String {
     escape_line_breaks(&path.display().to_string())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     Normal,
     Quiet,
@@ -75,7 +78,7 @@ impl OutputContext {
     }
 }
 
-pub fn print_check_result(
+pub(crate) fn print_check_result(
     path: &Path,
     original: &str,
     result: &NormalizeResult,
@@ -109,36 +112,64 @@ pub fn print_check_report_to<W: Write>(
     remove_zero_width: bool,
 ) -> io::Result<()> {
     let fallback_header = format!("{}Error:{} {}", colors.error, colors.reset(), label);
+    let show_diff = if show_diff {
+        DiffDisplay::Show
+    } else {
+        DiffDisplay::Hide
+    };
     print_diff_or_header_to(
         w,
-        label,
-        original,
-        result,
+        &FileReport {
+            label,
+            original,
+            result,
+            remove_zero_width,
+        },
         show_diff,
         &fallback_header,
-        remove_zero_width,
     )?;
     print_problems_to(w, &result.problems)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffDisplay {
+    Show,
+    Hide,
+}
+
+struct FileReport<'a> {
+    label: &'a str,
+    original: &'a str,
+    result: &'a NormalizeResult,
+    remove_zero_width: bool,
+}
+
+struct MaskedPair {
+    old: String,
+    new: String,
 }
 
 // A diff that masking collapses to identical text takes the fallback branch too, so the problem
 // list the caller prints next still gets a label (issue #104).
 fn print_diff_or_header_to<W: Write>(
     w: &mut W,
-    label: &str,
-    original: &str,
-    result: &NormalizeResult,
-    show_diff: bool,
+    report: &FileReport<'_>,
+    show_diff: DiffDisplay,
     fallback_header: &str,
-    remove_zero_width: bool,
 ) -> io::Result<()> {
-    let masked_diff = show_diff
+    let FileReport {
+        label,
+        original,
+        result,
+        remove_zero_width,
+    } = *report;
+    let masked_diff = (show_diff == DiffDisplay::Show)
         .then(|| masked_pair(original, &result.content))
-        .filter(|(orig, new)| orig != new);
+        .filter(|masked| masked.old != masked.new);
 
-    if let Some((orig, new)) = masked_diff {
-        print_diff_to(w, label, &orig, &new)?;
-        if masked_diff_hides_changes(original, &result.content, &orig, &new) {
+    if let Some(masked) = masked_diff {
+        print_diff_to(w, label, &masked.old, &masked.new)?;
+        if masked_diff_hides_changes(original, &result.content, &masked) {
             print_change_summary_to(w, original, &result.content, remove_zero_width)?;
         }
     } else {
@@ -154,7 +185,7 @@ fn print_diff_or_header_to<W: Write>(
 // Line-ending, EOF-newline and trailing-whitespace fixes have no `ProblemKind`, so these
 // bullets are their only report (issue #79). Bullets carry line numbers and category names
 // only: they are printed next to masked diffs (issue #193).
-pub fn print_change_summary_to<W: Write>(
+fn print_change_summary_to<W: Write>(
     w: &mut W,
     original: &str,
     result_content: &str,
@@ -189,62 +220,67 @@ pub fn print_change_summary_to<W: Write>(
 
 pub fn print_problems_to<W: Write>(w: &mut W, problems: &[Problem]) -> io::Result<()> {
     for problem in problems {
-        match &problem.kind {
-            ProblemKind::FullWidthSpace => {
-                writeln!(w, "  - full-width space at line {}", problem.line)?;
-            }
-            ProblemKind::LeadingBlankLines { count } => {
-                writeln!(w, "  - {} leading blank line(s)", count)?;
-            }
-            ProblemKind::ZeroWidthCharacter => {
-                writeln!(w, "  - zero-width character at line {}", problem.line)?;
-            }
-            ProblemKind::ExcessiveBlankLines { found, limit } => {
-                writeln!(
-                    w,
-                    "  - {} consecutive blank lines at line {} (limit: {})",
-                    found, problem.line, limit
-                )?;
-            }
-            ProblemKind::CodeBlockRemnant => {
-                writeln!(w, "  - code block remnant at line {}", problem.line)?;
-            }
-            ProblemKind::TodoComment => {
-                writeln!(w, "  - TODO comment at line {}", problem.line)?;
-            }
-            ProblemKind::FixmeComment => {
-                writeln!(w, "  - FIXME comment at line {}", problem.line)?;
-            }
-            ProblemKind::DebugCode { pattern } => {
-                writeln!(w, "  - debug code '{}' at line {}", pattern, problem.line)?;
-            }
-            ProblemKind::SecretPattern { hint } => {
-                writeln!(
-                    w,
-                    "  - potential secret ({}) at line {}",
-                    hint, problem.line
-                )?;
-            }
-            ProblemKind::LongLine { length, limit } => {
-                writeln!(
-                    w,
-                    "  - line {} is too long ({} > {} chars)",
-                    problem.line, length, limit
-                )?;
-            }
-            ProblemKind::BidiControl => {
-                writeln!(
-                    w,
-                    "  - bidirectional control character at line {}",
-                    problem.line
-                )?;
-            }
+        print_problem_to(w, problem)?;
+    }
+    Ok(())
+}
+
+fn print_problem_to<W: Write>(w: &mut W, problem: &Problem) -> io::Result<()> {
+    match &problem.kind {
+        ProblemKind::FullWidthSpace => {
+            writeln!(w, "  - full-width space at line {}", problem.line)?;
+        }
+        ProblemKind::LeadingBlankLines { count } => {
+            writeln!(w, "  - {} leading blank line(s)", count)?;
+        }
+        ProblemKind::ZeroWidthCharacter => {
+            writeln!(w, "  - zero-width character at line {}", problem.line)?;
+        }
+        ProblemKind::ExcessiveBlankLines { found, limit } => {
+            writeln!(
+                w,
+                "  - {} consecutive blank lines at line {} (limit: {})",
+                found, problem.line, limit
+            )?;
+        }
+        ProblemKind::CodeBlockRemnant => {
+            writeln!(w, "  - code block remnant at line {}", problem.line)?;
+        }
+        ProblemKind::TodoComment => {
+            writeln!(w, "  - TODO comment at line {}", problem.line)?;
+        }
+        ProblemKind::FixmeComment => {
+            writeln!(w, "  - FIXME comment at line {}", problem.line)?;
+        }
+        ProblemKind::DebugCode { pattern } => {
+            writeln!(w, "  - debug code '{}' at line {}", pattern, problem.line)?;
+        }
+        ProblemKind::SecretPattern { hint } => {
+            writeln!(
+                w,
+                "  - potential secret ({}) at line {}",
+                hint, problem.line
+            )?;
+        }
+        ProblemKind::LongLine { length, limit } => {
+            writeln!(
+                w,
+                "  - line {} is too long ({} > {} chars)",
+                problem.line, length, limit
+            )?;
+        }
+        ProblemKind::BidiControl => {
+            writeln!(
+                w,
+                "  - bidirectional control character at line {}",
+                problem.line
+            )?;
         }
     }
     Ok(())
 }
 
-pub fn print_fix_result(
+pub(crate) fn print_fix_result(
     path: &Path,
     original: &str,
     result: &NormalizeResult,
@@ -266,21 +302,22 @@ pub fn print_fix_result(
                 format!("{}{}{} {}", color, label, ctx.colors.reset(), display_path);
             print_diff_or_header_to(
                 &mut stdout,
-                &display_path,
-                original,
-                result,
-                true,
+                &FileReport {
+                    label: &display_path,
+                    original,
+                    result,
+                    remove_zero_width,
+                },
+                DiffDisplay::Show,
                 &fallback_header,
-                remove_zero_width,
             )?;
             print_problems_to(&mut stdout, &result.problems)?;
         }
         OutputMode::Normal => {
-            for problem in result
-                .problems
-                .iter()
-                .filter(|p| matches!(p.kind, ProblemKind::FullWidthSpace))
-            {
+            for problem in &result.problems {
+                if !matches!(problem.kind, ProblemKind::FullWidthSpace) {
+                    continue;
+                }
                 writeln!(
                     stdout,
                     "{}Warning:{} {}:{} full-width space",
@@ -311,14 +348,10 @@ pub fn print_fix_result(
 
             // Detection-only problems never change result.content, so a rewritten file must still
             // list them here: fix mode never fails on them, so this is their only report (issue #78).
-            let detections: Vec<Problem> = result
-                .problems
-                .iter()
-                .filter(|p| p.kind.is_detection_only())
-                .cloned()
-                .collect();
-            if !detections.is_empty() {
-                print_problems_to(&mut stdout, &detections)?;
+            for problem in &result.problems {
+                if problem.kind.is_detection_only() {
+                    print_problem_to(&mut stdout, problem)?;
+                }
             }
         }
     }
@@ -335,26 +368,20 @@ pub fn warn_suppressed_security_detections(
     let mut secrets = 0;
     let mut stderr = io::stderr().lock();
     for problem in suppressed {
-        match &problem.kind {
+        let what = match &problem.kind {
             ProblemKind::SecretPattern { hint } => {
                 secrets += 1;
-                writeln!(
-                    stderr,
-                    "Warning: {}:{} potential secret ({hint}) suppressed by fini:ignore",
-                    label, problem.line
-                )
-                .map_err(|e| audit_write_error(&e))?;
+                format!("potential secret ({hint})")
             }
-            ProblemKind::BidiControl => {
-                writeln!(
-                    stderr,
-                    "Warning: {}:{} bidirectional control character suppressed by fini:ignore",
-                    label, problem.line
-                )
-                .map_err(|e| audit_write_error(&e))?;
-            }
-            _ => {}
-        }
+            ProblemKind::BidiControl => String::from("bidirectional control character"),
+            _ => continue,
+        };
+        writeln!(
+            stderr,
+            "Warning: {}:{} {what} suppressed by fini:ignore",
+            label, problem.line
+        )
+        .map_err(|e| audit_write_error(&e))?;
     }
     Ok(secrets)
 }
@@ -366,7 +393,7 @@ fn audit_write_error(e: &io::Error) -> io::Error {
     )
 }
 
-pub fn print_checked(path: &Path, ctx: &OutputContext) -> io::Result<()> {
+pub(crate) fn print_checked(path: &Path, ctx: &OutputContext) -> io::Result<()> {
     writeln!(
         io::stdout().lock(),
         "{}Checked:{} {}",
@@ -376,7 +403,7 @@ pub fn print_checked(path: &Path, ctx: &OutputContext) -> io::Result<()> {
     )
 }
 
-pub fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) -> io::Result<()> {
+pub(crate) fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) -> io::Result<()> {
     writeln!(
         io::stdout().lock(),
         "{}Skipping {}: {}{}",
@@ -388,11 +415,15 @@ pub fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) -> io::Resu
 }
 
 // Unconditional: masking does not depend on whether secret detection is enabled (issue #93).
-fn masked_pair(original: &str, content: &str) -> (String, String) {
-    (mask_secret_lines(original), mask_secret_lines(content))
+#[must_use]
+fn masked_pair(original: &str, content: &str) -> MaskedPair {
+    MaskedPair {
+        old: mask_secret_lines(original),
+        new: mask_secret_lines(content),
+    }
 }
 
-pub fn print_diff_to<W: Write>(
+fn print_diff_to<W: Write>(
     w: &mut W,
     label: &str,
     original: &str,
@@ -439,41 +470,44 @@ fn escape_terminal_controls(s: &str) -> Cow<'_, str> {
     for c in s.chars() {
         match c {
             '\u{1B}' => out.push_str("\\x1b"),
-            c if needs_escape(c) => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c if needs_escape(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
             c => out.push(c),
         }
     }
     Cow::Owned(out)
 }
 
-// `masked_old_text` / `masked_new_text` must be `mask_secret_lines` of `original` / `content`,
-// i.e. the text passed to `print_diff_to`: the diff is taken on the lines as displayed.
-fn masked_diff_hides_changes(
-    original: &str,
-    content: &str,
-    masked_old_text: &str,
-    masked_new_text: &str,
-) -> bool {
+// `masked` must be `masked_pair(original, content)`, i.e. the text passed to `print_diff_to`: the
+// diff is taken on the lines as displayed.
+fn masked_diff_hides_changes(original: &str, content: &str, masked: &MaskedPair) -> bool {
     let raw_old: Vec<&str> = original.split_inclusive('\n').collect();
     let raw_new: Vec<&str> = content.split_inclusive('\n').collect();
-    let masked_old: Vec<&str> = masked_old_text.split_inclusive('\n').collect();
-    let masked_new: Vec<&str> = masked_new_text.split_inclusive('\n').collect();
+    let masked_old: Vec<&str> = masked.old.split_inclusive('\n').collect();
+    let masked_new: Vec<&str> = masked.new.split_inclusive('\n').collect();
     if raw_old.len() != masked_old.len() || raw_new.len() != masked_new.len() {
         return true;
     }
 
     let diff = TextDiff::configure().diff_slices(&masked_old, &masked_new);
-    diff.ops().iter().any(|op| {
+    for op in diff.ops() {
         let (tag, mut old, mut new) = op.as_tag_tuple();
-        if tag == DiffTag::Equal {
+        let hides = if tag == DiffTag::Equal {
             old.zip(new).any(|(i, j)| raw_old[i] != raw_new[j])
         } else {
             old.any(|i| raw_old[i] != masked_old[i]) || new.any(|j| raw_new[j] != masked_new[j])
+        };
+        if hides {
+            return true;
         }
-    })
+    }
+    false
 }
 
-pub fn print_summary(result: &RunResult, config: &Config, ctx: &OutputContext) -> io::Result<()> {
+pub(crate) fn print_summary(
+    result: &RunResult,
+    config: &Config,
+    ctx: &OutputContext,
+) -> io::Result<()> {
     if ctx.mode == OutputMode::Quiet {
         return Ok(());
     }
@@ -665,8 +699,8 @@ mod tests {
     const SECRET_LINE: &str = "password = \"hunter2hunter2\"";
 
     fn hides_changes(old: &str, new: &str) -> bool {
-        let (masked_old, masked_new) = masked_pair(old, new);
-        masked_diff_hides_changes(old, new, &masked_old, &masked_new)
+        let masked = masked_pair(old, new);
+        masked_diff_hides_changes(old, new, &masked)
     }
 
     #[test]

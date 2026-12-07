@@ -20,7 +20,7 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
         Ok(Ok(input)) => input,
         Ok(Err(SkipReason::Empty)) => String::new(),
         Ok(Err(reason)) => {
-            eprintln!("Error: stdin skipped: {}", reason.label());
+            eprintln!("Error: stdin skipped: {reason}");
             return Exit::Error;
         }
         Err(e) => {
