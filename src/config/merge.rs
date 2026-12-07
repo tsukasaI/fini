@@ -108,10 +108,22 @@ mod tests {
         let cli = CliNormalizeOptions::default();
         let config = merge_normalize_config(&cli, None);
 
-        assert_eq!(config.max_blank_lines, None);
-        assert!(config.remove_zero_width);
-        assert!(config.remove_leading_blanks);
-        assert!(!config.fix_code_blocks);
+        assert_eq!(
+            config.max_blank_lines, None,
+            "max_blank_lines must be unlimited by default"
+        );
+        assert!(
+            config.remove_zero_width,
+            "zero-width removal must be on by default"
+        );
+        assert!(
+            config.remove_leading_blanks,
+            "leading-blank removal must be on by default"
+        );
+        assert!(
+            !config.fix_code_blocks,
+            "code block remnant removal must be off by default"
+        );
     }
 
     #[test]
@@ -127,10 +139,23 @@ mod tests {
 
         let config = merge_normalize_config(&cli, Some(&toml));
 
-        assert_eq!(config.max_blank_lines, Some(2));
-        assert!(!config.remove_zero_width);
-        assert!(config.remove_leading_blanks);
-        assert!(config.fix_code_blocks);
+        assert_eq!(
+            config.max_blank_lines,
+            Some(2),
+            "toml max_blank_lines must override the default"
+        );
+        assert!(
+            !config.remove_zero_width,
+            "toml remove_zero_width = false must override the default"
+        );
+        assert!(
+            config.remove_leading_blanks,
+            "an unset toml key must keep the default"
+        );
+        assert!(
+            config.fix_code_blocks,
+            "toml fix_code_blocks = true must override the default"
+        );
     }
 
     #[test]
@@ -152,22 +177,41 @@ mod tests {
 
         let config = merge_normalize_config(&cli, Some(&toml));
 
-        assert_eq!(config.max_blank_lines, Some(5));
-        assert!(!config.remove_zero_width);
-        assert!(!config.remove_leading_blanks);
-        assert!(!config.fix_code_blocks);
+        assert_eq!(
+            config.max_blank_lines,
+            Some(5),
+            "CLI max_blank_lines must win over toml"
+        );
+        assert!(
+            !config.remove_zero_width,
+            "CLI keep_zero_width must win over toml"
+        );
+        assert!(
+            !config.remove_leading_blanks,
+            "an unset CLI option must fall through to toml"
+        );
+        assert!(
+            !config.fix_code_blocks,
+            "CLI fix_code_blocks = false must win over toml"
+        );
     }
 
     #[test]
     fn test_merge_detect_bidi() {
         let no_cli = CliNormalizeOptions::default();
-        assert!(merge_normalize_config(&no_cli, None).detect_bidi);
+        assert!(
+            merge_normalize_config(&no_cli, None).detect_bidi,
+            "bidi detection must be on by default"
+        );
 
         let toml_off = NormalizeSection {
             detect_bidi: Some(false),
             ..Default::default()
         };
-        assert!(!merge_normalize_config(&no_cli, Some(&toml_off)).detect_bidi);
+        assert!(
+            !merge_normalize_config(&no_cli, Some(&toml_off)).detect_bidi,
+            "toml detect_bidi = false must disable detection"
+        );
 
         let cli_off = CliNormalizeOptions {
             no_detect_bidi: Some(true),
@@ -188,15 +232,25 @@ mod tests {
         let cli = CliNormalizeOptions::default();
         let config = merge_normalize_config(&cli, None);
 
-        assert!(config.detect_todos);
-        assert!(config.detect_fixmes);
-        assert!(config.detect_debug);
-        assert!(!config.strict_debug);
-        assert!(config.detect_secrets);
-        assert_eq!(config.max_line_length, None);
+        assert!(config.detect_todos, "detect_todos must default to on");
+        assert!(config.detect_fixmes, "detect_fixmes must default to on");
+        assert!(config.detect_debug, "debug detection must be on by default");
+        assert!(
+            !config.strict_debug,
+            "strict debug detection must be off by default"
+        );
+        assert!(
+            config.detect_secrets,
+            "secret detection must be on by default"
+        );
+        assert_eq!(
+            config.max_line_length, None,
+            "line length must be unlimited by default"
+        );
         assert_eq!(
             config.max_file_size,
-            crate::normalize::DEFAULT_MAX_FILE_SIZE
+            crate::normalize::DEFAULT_MAX_FILE_SIZE,
+            "max_file_size must default to DEFAULT_MAX_FILE_SIZE"
         );
     }
 
@@ -215,13 +269,35 @@ mod tests {
 
         let config = merge_normalize_config(&cli, Some(&toml));
 
-        assert!(!config.detect_todos);
-        assert!(config.detect_fixmes);
-        assert!(!config.detect_debug);
-        assert!(config.strict_debug);
-        assert!(!config.detect_secrets);
-        assert_eq!(config.max_line_length, Some(120));
-        assert_eq!(config.max_file_size, 1024);
+        assert!(
+            !config.detect_todos,
+            "toml detect_todos = false must override the default"
+        );
+        assert!(
+            config.detect_fixmes,
+            "an unset toml key must keep the default"
+        );
+        assert!(
+            !config.detect_debug,
+            "toml detect_debug = false must override the default"
+        );
+        assert!(
+            config.strict_debug,
+            "toml strict_debug = true must override the default"
+        );
+        assert!(
+            !config.detect_secrets,
+            "toml detect_secrets = false must override the default"
+        );
+        assert_eq!(
+            config.max_line_length,
+            Some(120),
+            "toml max_line_length must override the default"
+        );
+        assert_eq!(
+            config.max_file_size, 1024,
+            "toml max_file_size must override the default"
+        );
     }
 
     #[test]
@@ -245,11 +321,24 @@ mod tests {
 
         let config = merge_normalize_config(&cli, Some(&toml));
 
-        assert!(!config.detect_todos);
-        assert!(config.detect_debug);
-        assert!(config.strict_debug);
-        assert_eq!(config.max_line_length, Some(80));
-        assert_eq!(config.max_file_size, 512);
+        assert!(
+            !config.detect_todos,
+            "CLI no_detect_todos must win over toml"
+        );
+        assert!(
+            config.detect_debug,
+            "CLI no_detect_debug = false must win over toml detect_debug = false"
+        );
+        assert!(config.strict_debug, "CLI strict_debug must win over toml");
+        assert_eq!(
+            config.max_line_length,
+            Some(80),
+            "CLI max_line_length must win over toml"
+        );
+        assert_eq!(
+            config.max_file_size, 512,
+            "CLI max_file_size must win over toml"
+        );
     }
 
     #[test]
@@ -264,23 +353,43 @@ mod tests {
 
         let config = merge_normalize_config(&cli, None);
 
-        assert_eq!(config.max_blank_lines, Some(1));
-        assert!(config.remove_zero_width);
-        assert!(config.remove_leading_blanks);
-        assert!(config.fix_code_blocks);
+        assert_eq!(
+            config.max_blank_lines,
+            Some(1),
+            "CLI max_blank_lines must apply without a toml"
+        );
+        assert!(
+            config.remove_zero_width,
+            "CLI keep_zero_width = false must keep removal on"
+        );
+        assert!(
+            config.remove_leading_blanks,
+            "CLI keep_leading_blanks = false must keep removal on"
+        );
+        assert!(
+            config.fix_code_blocks,
+            "CLI fix_code_blocks = true must apply without a toml"
+        );
     }
 
     #[test]
     fn test_merge_exclude_defaults_only() {
         let result = merge_exclude_patterns(&[], None);
-        assert_eq!(result, Vec::<String>::new());
+        assert_eq!(
+            result,
+            Vec::<String>::new(),
+            "no CLI or toml patterns must yield no excludes"
+        );
     }
 
     #[test]
     fn test_merge_exclude_toml_overrides_defaults() {
         let toml = vec!["*.log".to_string(), "dist/".to_string()];
         let result = merge_exclude_patterns(&[], Some(&toml));
-        assert_eq!(result, toml);
+        assert_eq!(
+            result, toml,
+            "toml patterns must be used when the CLI gives none"
+        );
     }
 
     #[test]
@@ -288,13 +397,19 @@ mod tests {
         let cli = vec!["*.tmp".to_string()];
         let toml = vec!["*.log".to_string(), "dist/".to_string()];
         let result = merge_exclude_patterns(&cli, Some(&toml));
-        assert_eq!(result, cli);
+        assert_eq!(
+            result, cli,
+            "CLI patterns must replace toml patterns, not extend them"
+        );
     }
 
     #[test]
     fn test_merge_exclude_cli_only() {
         let cli = vec!["*.tmp".to_string()];
         let result = merge_exclude_patterns(&cli, None);
-        assert_eq!(result, cli);
+        assert_eq!(
+            result, cli,
+            "CLI patterns must be used when there is no toml"
+        );
     }
 }

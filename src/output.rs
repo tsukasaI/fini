@@ -594,7 +594,8 @@ mod tests {
     fn test_escape_multiline_message_escapes_controls_and_keeps_newline() {
         assert_eq!(
             escape_multiline_message("a\x1b[2J\u{85}b\rc\nd"),
-            "a\\x1b[2J\\u{85}b\\rc\n  d"
+            "a\\x1b[2J\\u{85}b\\rc\n  d",
+            "controls must be escaped and the continuation line indented"
         );
     }
 
@@ -602,13 +603,18 @@ mod tests {
     fn test_escape_multiline_message_escapes_other_controls_but_not_tab() {
         assert_eq!(
             escape_multiline_message("a\x08b\x07c\x7fd\te"),
-            "a\\x08b\\x07c\\x7fd\te"
+            "a\\x08b\\x07c\\x7fd\te",
+            "C0 controls and DEL must be escaped while tab stays literal"
         );
     }
 
     #[test]
     fn test_escape_multiline_message_drops_the_cr_of_crlf_only() {
-        assert_eq!(escape_multiline_message("a\r\nb\rc"), "a\n  b\\rc");
+        assert_eq!(
+            escape_multiline_message("a\r\nb\rc"),
+            "a\n  b\\rc",
+            "CRLF is one line break; a lone CR must be escaped"
+        );
     }
 
     #[test]
@@ -620,7 +626,8 @@ mod tests {
         );
         assert_eq!(
             escape_multiline_message("line one\n  | x\n"),
-            "line one\n    | x"
+            "line one\n    | x",
+            "existing leading spaces must be kept after the continuation indent"
         );
     }
 
@@ -628,18 +635,28 @@ mod tests {
     fn test_safe_path_display_escapes_newline_and_cr() {
         assert_eq!(
             safe_path_display(Path::new("evil\nFixed: other.txt")),
-            "evil\\nFixed: other.txt"
+            "evil\\nFixed: other.txt",
+            "a newline in a path must not start a forged output line"
         );
-        assert_eq!(safe_path_display(Path::new("a\rb")), "a\\rb");
+        assert_eq!(
+            safe_path_display(Path::new("a\rb")),
+            "a\\rb",
+            "a CR in a path must be escaped"
+        );
     }
 
     #[test]
     fn test_safe_path_display_escapes_other_c0_and_line_separators() {
         assert_eq!(
             safe_path_display(Path::new("a\u{8}b\u{b}c\u{c}d\u{7f}e\u{2028}f\u{2029}g")),
-            "a\\x08b\\x0bc\\x0cd\\x7fe\\u{2028}f\\u{2029}g"
+            "a\\x08b\\x0bc\\x0cd\\x7fe\\u{2028}f\\u{2029}g",
+            "C0 controls, DEL and Unicode line separators in a path must be escaped"
         );
-        assert_eq!(safe_path_display(Path::new("a\tb")), "a\tb");
+        assert_eq!(
+            safe_path_display(Path::new("a\tb")),
+            "a\tb",
+            "a tab in a path must stay literal"
+        );
     }
 
     #[test]
@@ -648,8 +665,14 @@ mod tests {
         print_diff_to(&mut out, "f", "a\rb\r", "a\nb\n").unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains('\r'), "raw CR leaked: {text:?}");
-        assert!(text.contains("-a\\r\n"), "{text:?}");
-        assert!(text.contains("-b\\r\n"), "{text:?}");
+        assert!(
+            text.contains("-a\\r\n"),
+            "removed line a must show its CR escaped: {text:?}"
+        );
+        assert!(
+            text.contains("-b\\r\n"),
+            "removed line b must show its CR escaped: {text:?}"
+        );
     }
 
     #[test]
@@ -657,7 +680,10 @@ mod tests {
         let mut out = Vec::new();
         print_diff_to(&mut out, "f", "a\r\n", "a\n").unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("-a\r\n"), "{text:?}");
+        assert!(
+            text.contains("-a\r\n"),
+            "a CRLF ending must be printed as is: {text:?}"
+        );
     }
 
     // issue #213
@@ -670,8 +696,14 @@ mod tests {
             !text.contains('\u{1B}') && !text.chars().any(|c| ('\u{80}'..='\u{9F}').contains(&c)),
             "raw control char leaked: {text:?}"
         );
-        assert!(text.contains("-\\x1b[8mhidden\n"), "{text:?}");
-        assert!(text.contains("+a\t\\u{85}b\\u{9f}\n"), "{text:?}");
+        assert!(
+            text.contains("-\\x1b[8mhidden\n"),
+            "ESC in a removed line must be shown escaped: {text:?}"
+        );
+        assert!(
+            text.contains("+a\t\\u{85}b\\u{9f}\n"),
+            "C1 controls in an added line must be escaped and the tab kept: {text:?}"
+        );
     }
 
     // issue #229
@@ -679,7 +711,8 @@ mod tests {
     fn test_safe_path_display_escapes_esc_and_c1() {
         assert_eq!(
             safe_path_display(Path::new("a\u{1b}[8mb\u{9b}c")),
-            "a\\x1b[8mb\\u{9b}c"
+            "a\\x1b[8mb\\u{9b}c",
+            "ESC and C1 controls in a path must be escaped"
         );
     }
 
@@ -693,7 +726,10 @@ mod tests {
             !text.contains('\u{1B}') && !text.chars().any(|c| ('\u{80}'..='\u{9F}').contains(&c)),
             "raw control char leaked: {text:?}"
         );
-        assert!(text.starts_with("--- evil\\x1b[2J\\u{9b}x\n"), "{text:?}");
+        assert!(
+            text.starts_with("--- evil\\x1b[2J\\u{9b}x\n"),
+            "the diff header must carry the escaped label: {text:?}"
+        );
     }
 
     const SECRET_LINE: &str = "password = \"hunter2hunter2\"";
@@ -707,30 +743,46 @@ mod tests {
     fn test_masked_diff_hides_changes_leading_blank_and_trailing_ws_before_secret() {
         let old = format!("\n{SECRET_LINE}  \n");
         let new = format!("{SECRET_LINE}\n");
-        assert!(hides_changes(&old, &new));
+        assert!(
+            hides_changes(&old, &new),
+            "a leading-blank and trailing-whitespace change hidden by masking around a secret must be reported"
+        );
     }
 
     #[test]
     fn test_masked_diff_hides_changes_secret_line_missing_eof_newline() {
         let old = format!("x = 1\n{SECRET_LINE}");
         let new = format!("x = 1\n{SECRET_LINE}\n");
-        assert!(hides_changes(&old, &new));
+        assert!(
+            hides_changes(&old, &new),
+            "an EOF newline added after a secret line and hidden by masking must be reported"
+        );
     }
 
     #[test]
     fn test_masked_diff_hides_changes_lone_cr_inside_secret_line() {
         let old = format!("{SECRET_LINE}\rfoo\n");
         let new = format!("{SECRET_LINE}\nfoo\n");
-        assert!(hides_changes(&old, &new));
+        assert!(
+            hides_changes(&old, &new),
+            "a lone-CR change inside a secret line and hidden by masking must be reported"
+        );
     }
 
     #[test]
     fn test_masked_diff_hides_changes_false_without_secrets() {
-        assert!(!hides_changes("a  \nb\n", "a\nb\n"));
+        assert!(
+            !hides_changes("a  \nb\n", "a\nb\n"),
+            "a diff with no secret lines must not be reported as hidden"
+        );
     }
 
     #[test]
     fn test_safe_path_display_leaves_normal_path_unchanged() {
-        assert_eq!(safe_path_display(Path::new("src/main.rs")), "src/main.rs");
+        assert_eq!(
+            safe_path_display(Path::new("src/main.rs")),
+            "src/main.rs",
+            "an ordinary path must be shown unchanged"
+        );
     }
 }

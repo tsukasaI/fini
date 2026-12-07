@@ -106,8 +106,16 @@ mod tests {
         fs::write(&config_path, "[normalize]\n").unwrap();
 
         let found = find_config_file(dir.path());
-        assert_eq!(found.found, Some(config_path));
-        assert!(found.skipped.is_empty());
+        assert_eq!(
+            found.found,
+            Some(config_path),
+            "a fini.toml in the start directory must be found"
+        );
+        assert!(
+            found.skipped.is_empty(),
+            "a regular file must not be reported as skipped: {:?}",
+            found.skipped
+        );
     }
 
     #[test]
@@ -121,7 +129,11 @@ mod tests {
         fs::create_dir(&child).unwrap();
 
         let found = find_config_file(&child);
-        assert_eq!(found.found, Some(config_path));
+        assert_eq!(
+            found.found,
+            Some(config_path),
+            "the search must walk up to the parent within the git root"
+        );
     }
 
     #[test]
@@ -156,8 +168,16 @@ mod tests {
         let child = parent.join("child");
         fs::create_dir(&child).unwrap();
 
-        assert_eq!(find_config_file(&child), ConfigDiscovery::default());
-        assert_eq!(find_config_file(&parent), ConfigDiscovery::default());
+        assert_eq!(
+            find_config_file(&child),
+            ConfigDiscovery::default(),
+            "a fini.toml above the start directory without a git root must not be found"
+        );
+        assert_eq!(
+            find_config_file(&parent),
+            ConfigDiscovery::default(),
+            "starting at parent, a fini.toml one level up without a git root must not be found"
+        );
     }
 
     #[cfg(unix)]
@@ -174,7 +194,11 @@ mod tests {
         let child = grandparent.path().join("child");
         fs::create_dir(&child).unwrap();
 
-        assert_eq!(find_config_file(&child), ConfigDiscovery::default());
+        assert_eq!(
+            find_config_file(&child),
+            ConfigDiscovery::default(),
+            "a symlinked fini.toml above the start directory must neither be found nor reported"
+        );
     }
 
     #[cfg(unix)]
@@ -190,8 +214,16 @@ mod tests {
         std::os::unix::fs::symlink("../fini.toml", &link).unwrap();
 
         let found = find_config_file(&pkg);
-        assert_eq!(found.found, Some(root_config));
-        assert_eq!(found.skipped, vec![link]);
+        assert_eq!(
+            found.found,
+            Some(root_config),
+            "the search must pass the symlink and find the regular file in the parent"
+        );
+        assert_eq!(
+            found.skipped,
+            vec![link],
+            "the skipped symlink must be reported"
+        );
     }
 
     #[cfg(unix)]
@@ -209,8 +241,15 @@ mod tests {
         fs::create_dir(&directory).unwrap();
 
         let found = find_config_file(&sub);
-        assert_eq!(found.found, None);
-        assert_eq!(found.skipped, vec![directory, dangling]);
+        assert_eq!(
+            found.found, None,
+            "neither a directory nor a dangling symlink is a config file"
+        );
+        assert_eq!(
+            found.skipped,
+            vec![directory, dangling],
+            "both unusable candidates must be reported, nearest first"
+        );
     }
 
     #[cfg(unix)]
@@ -231,7 +270,11 @@ mod tests {
 
         let found = find_config_file(&child);
         assert_eq!(found.found, None, "the parent is out of bounds");
-        assert_eq!(found.skipped, vec![link]);
+        assert_eq!(
+            found.skipped,
+            vec![link],
+            "the symlink in the start directory must be reported"
+        );
     }
 
     #[test]
@@ -249,7 +292,11 @@ mod tests {
         fs::write(&child_config, "[normalize]\nfix_code_blocks = true\n").unwrap();
 
         let found = find_config_file(&child);
-        assert_eq!(found.found, Some(child_config));
+        assert_eq!(
+            found.found,
+            Some(child_config),
+            "the closer fini.toml must win over the parent's"
+        );
     }
 
     #[test]
@@ -269,10 +316,26 @@ fix_code_blocks = true
         .unwrap();
 
         let config = load_config(&config_path).unwrap();
-        assert_eq!(config.normalize.max_blank_lines, Some(2));
-        assert_eq!(config.normalize.remove_zero_width, Some(false));
-        assert_eq!(config.normalize.remove_leading_blanks, Some(true));
-        assert_eq!(config.normalize.fix_code_blocks, Some(true));
+        assert_eq!(
+            config.normalize.max_blank_lines,
+            Some(2),
+            "max_blank_lines must be read from the file"
+        );
+        assert_eq!(
+            config.normalize.remove_zero_width,
+            Some(false),
+            "remove_zero_width must be read from the file"
+        );
+        assert_eq!(
+            config.normalize.remove_leading_blanks,
+            Some(true),
+            "remove_leading_blanks must be read from the file"
+        );
+        assert_eq!(
+            config.normalize.fix_code_blocks,
+            Some(true),
+            "fix_code_blocks must be read from the file"
+        );
     }
 
     #[test]
@@ -289,10 +352,23 @@ fix_code_blocks = true
         .unwrap();
 
         let config = load_config(&config_path).unwrap();
-        assert_eq!(config.normalize.max_blank_lines, None);
-        assert_eq!(config.normalize.remove_zero_width, None);
-        assert_eq!(config.normalize.remove_leading_blanks, None);
-        assert_eq!(config.normalize.fix_code_blocks, Some(true));
+        assert_eq!(
+            config.normalize.max_blank_lines, None,
+            "an absent max_blank_lines must stay unset"
+        );
+        assert_eq!(
+            config.normalize.remove_zero_width, None,
+            "an absent remove_zero_width must stay unset"
+        );
+        assert_eq!(
+            config.normalize.remove_leading_blanks, None,
+            "an absent remove_leading_blanks must stay unset"
+        );
+        assert_eq!(
+            config.normalize.fix_code_blocks,
+            Some(true),
+            "the one key present must be read"
+        );
     }
 
     #[test]
@@ -302,8 +378,14 @@ fix_code_blocks = true
         fs::write(&config_path, "").unwrap();
 
         let config = load_config(&config_path).unwrap();
-        assert_eq!(config.normalize.max_blank_lines, None);
-        assert_eq!(config.normalize.fix_code_blocks, None);
+        assert_eq!(
+            config.normalize.max_blank_lines, None,
+            "an empty file must leave max_blank_lines unset"
+        );
+        assert_eq!(
+            config.normalize.fix_code_blocks, None,
+            "an empty file must leave fix_code_blocks unset"
+        );
     }
 
     #[test]
@@ -313,7 +395,10 @@ fix_code_blocks = true
         fs::write(&config_path, "invalid toml {{{\n").unwrap();
 
         let result = load_config(&config_path);
-        assert!(matches!(result, Err(ConfigError::Parse(_))));
+        assert!(
+            matches!(result, Err(ConfigError::Parse(_))),
+            "malformed TOML must be a parse error: {result:?}"
+        );
     }
 
     #[test]
@@ -323,7 +408,10 @@ fix_code_blocks = true
         fs::write(&config_path, "not_a_real_key = true\n").unwrap();
 
         let result = load_config(&config_path);
-        assert!(matches!(result, Err(ConfigError::Parse(_))));
+        assert!(
+            matches!(result, Err(ConfigError::Parse(_))),
+            "an unknown top-level key must be a parse error: {result:?}"
+        );
     }
 
     #[test]
@@ -333,6 +421,9 @@ fix_code_blocks = true
         fs::write(&config_path, "[normalize]\nmax_blank_line = 2\n").unwrap();
 
         let result = load_config(&config_path);
-        assert!(matches!(result, Err(ConfigError::Parse(_))));
+        assert!(
+            matches!(result, Err(ConfigError::Parse(_))),
+            "an unknown [normalize] key must be a parse error: {result:?}"
+        );
     }
 }

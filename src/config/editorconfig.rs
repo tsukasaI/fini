@@ -122,7 +122,11 @@ mod tests {
         fs::write(&config_path, "root = true\n").unwrap();
 
         let found = find_editorconfig(dir.path());
-        assert_eq!(found, Some(config_path));
+        assert_eq!(
+            found,
+            Some(config_path),
+            "an .editorconfig in the start directory must be found"
+        );
     }
 
     #[cfg(unix)]
@@ -136,8 +140,15 @@ mod tests {
         let link = child.join(".editorconfig");
         std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
 
-        assert_eq!(find_editorconfig(&child), Some(parent_config));
-        assert!(parse_editorconfig(&link).is_err());
+        assert_eq!(
+            find_editorconfig(&child),
+            Some(parent_config),
+            "a /dev/zero symlink must be skipped in favor of the parent's file"
+        );
+        assert!(
+            parse_editorconfig(&link).is_err(),
+            "reading a /dev/zero symlink must fail instead of reading unbounded data"
+        );
     }
 
     #[cfg(unix)]
@@ -147,7 +158,11 @@ mod tests {
         let link = dir.path().join(".editorconfig");
         std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
 
-        assert_ne!(find_editorconfig(dir.path()), Some(link));
+        assert_ne!(
+            find_editorconfig(dir.path()),
+            Some(link),
+            "a /dev/zero symlink must never be returned as the config"
+        );
     }
 
     #[cfg(unix)]
@@ -159,9 +174,17 @@ mod tests {
         let link = dir.path().join(".editorconfig");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert_eq!(find_editorconfig(dir.path()), Some(link.clone()));
+        assert_eq!(
+            find_editorconfig(dir.path()),
+            Some(link.clone()),
+            "a symlink to a regular file must be found"
+        );
         let settings = parse_editorconfig(&link).unwrap();
-        assert_eq!(settings.insert_final_newline, Some(true));
+        assert_eq!(
+            settings.insert_final_newline,
+            Some(true),
+            "settings must be read through the symlink"
+        );
     }
 
     #[test]
@@ -171,7 +194,11 @@ mod tests {
         fs::write(&path, vec![b'#'; MAX_EDITORCONFIG_SIZE as usize + 1]).unwrap();
 
         let err = parse_editorconfig(&path).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidData,
+            "a file over the size limit must be rejected as InvalidData"
+        );
     }
 
     #[test]
@@ -180,7 +207,10 @@ mod tests {
         let path = dir.path().join(".editorconfig");
         fs::write(&path, vec![b'#'; MAX_EDITORCONFIG_SIZE as usize]).unwrap();
 
-        assert!(parse_editorconfig(&path).is_ok());
+        assert!(
+            parse_editorconfig(&path).is_ok(),
+            "a file exactly at the size limit must be accepted"
+        );
     }
 
     #[test]
@@ -191,7 +221,11 @@ mod tests {
         let child = parent.path().join("sub");
         fs::create_dir_all(child.join(".editorconfig")).unwrap();
 
-        assert_eq!(find_editorconfig(&child), Some(parent_config));
+        assert_eq!(
+            find_editorconfig(&child),
+            Some(parent_config),
+            "a directory named .editorconfig must be skipped"
+        );
     }
 
     #[test]
@@ -204,7 +238,11 @@ mod tests {
         fs::create_dir(&child).unwrap();
 
         let found = find_editorconfig(&child);
-        assert_eq!(found, Some(config_path));
+        assert_eq!(
+            found,
+            Some(config_path),
+            "the search must walk up to the parent directory"
+        );
     }
 
     #[test]
@@ -228,9 +266,21 @@ trim_trailing_whitespace = false
         .unwrap();
 
         let settings = parse_editorconfig(&config_path).unwrap();
-        assert_eq!(settings.trim_trailing_whitespace, Some(true));
-        assert_eq!(settings.insert_final_newline, Some(true));
-        assert_eq!(settings.end_of_line, Some("lf".to_string()));
+        assert_eq!(
+            settings.trim_trailing_whitespace,
+            Some(true),
+            "trim_trailing_whitespace must come from the [*] section, not [*.md]"
+        );
+        assert_eq!(
+            settings.insert_final_newline,
+            Some(true),
+            "insert_final_newline must come from the [*] section"
+        );
+        assert_eq!(
+            settings.end_of_line,
+            Some("lf".to_string()),
+            "end_of_line must come from the [*] section"
+        );
     }
 
     #[test]
@@ -249,8 +299,14 @@ indent_style = space
         .unwrap();
 
         let settings = parse_editorconfig(&config_path).unwrap();
-        assert_eq!(settings.trim_trailing_whitespace, None);
-        assert_eq!(settings.insert_final_newline, None);
+        assert_eq!(
+            settings.trim_trailing_whitespace, None,
+            "without a [*] section, trim_trailing_whitespace must stay unset"
+        );
+        assert_eq!(
+            settings.insert_final_newline, None,
+            "without a [*] section, insert_final_newline must stay unset"
+        );
     }
 
     #[test]
@@ -262,7 +318,10 @@ indent_style = space
         };
 
         let warnings = check_editorconfig_conflicts(&settings);
-        assert!(warnings.is_empty());
+        assert!(
+            warnings.is_empty(),
+            "settings that agree with fini must not warn: {warnings:?}"
+        );
     }
 
     #[test]
@@ -274,10 +333,23 @@ indent_style = space
         };
 
         let warnings = check_editorconfig_conflicts(&settings);
-        assert_eq!(warnings.len(), 3);
-        assert!(warnings[0].contains("trim_trailing_whitespace"));
-        assert!(warnings[1].contains("insert_final_newline"));
-        assert!(warnings[2].contains("end_of_line"));
+        assert_eq!(
+            warnings.len(),
+            3,
+            "each conflicting setting must warn once: {warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("trim_trailing_whitespace"),
+            "first warning must name trim_trailing_whitespace: {warnings:?}"
+        );
+        assert!(
+            warnings[1].contains("insert_final_newline"),
+            "second warning must name insert_final_newline: {warnings:?}"
+        );
+        assert!(
+            warnings[2].contains("end_of_line"),
+            "third warning must name end_of_line: {warnings:?}"
+        );
     }
 
     #[test]
@@ -289,7 +361,14 @@ indent_style = space
         };
 
         let warnings = check_editorconfig_conflicts(&settings);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("insert_final_newline"));
+        assert_eq!(
+            warnings.len(),
+            1,
+            "only the one conflicting setting must warn: {warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("insert_final_newline"),
+            "the warning must name insert_final_newline: {warnings:?}"
+        );
     }
 }

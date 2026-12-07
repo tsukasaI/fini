@@ -555,22 +555,28 @@ mod tests {
     }
 
     fn git_init(dir: &Path) {
-        assert!(git_command()
-            .args(["init", "-q"])
-            .arg(dir)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            git_command()
+                .args(["init", "-q"])
+                .arg(dir)
+                .status()
+                .unwrap()
+                .success(),
+            "git init must succeed in {dir:?}"
+        );
     }
 
     fn git_in<const N: usize>(dir: &Path, args: [&str; N]) {
-        assert!(git_command()
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            git_command()
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "git {args:?} must succeed in {dir:?}"
+        );
     }
 
     // Literal list on purpose (not GIT_ENV_TO_STRIP): deriving the expectations
@@ -610,14 +616,22 @@ mod tests {
             "git ls-files failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a.txt");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "a.txt",
+            "git must resolve the repository from -C once the inherited env is stripped"
+        );
     }
 
     #[test]
     fn test_dedup_key_falls_back_to_literal_path_when_parent_missing() {
         let mut cache = CanonicalParentCache::default();
         let path = Path::new("/definitely/nonexistent/dir/f.txt");
-        assert_eq!(dedup_key(path, &mut cache), path.to_path_buf());
+        assert_eq!(
+            dedup_key(path, &mut cache),
+            path.to_path_buf(),
+            "a path whose parent cannot be resolved must be keyed as typed"
+        );
     }
 
     #[test]
@@ -629,8 +643,15 @@ mod tests {
         let paths = vec![file_path.to_string_lossy().to_string()];
         let files = walk_results(&paths, &[], Hidden::Skip).unwrap();
 
-        assert_eq!(files.len(), 1);
-        assert!(files[0].is_ok());
+        assert_eq!(
+            files.len(),
+            1,
+            "a single file argument must yield one entry: {files:?}"
+        );
+        assert!(
+            files[0].is_ok(),
+            "an existing file must walk without error: {files:?}"
+        );
     }
 
     #[test]
@@ -643,7 +664,11 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Skip);
 
-        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files.len(),
+            2,
+            "both the top-level and nested file must be found: {files:?}"
+        );
     }
 
     #[test]
@@ -655,8 +680,15 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Skip);
 
-        assert_eq!(files.len(), 1);
-        assert!(files[0].to_string_lossy().contains("visible.txt"));
+        assert_eq!(
+            files.len(),
+            1,
+            "hidden files must be skipped by default: {files:?}"
+        );
+        assert!(
+            files[0].to_string_lossy().contains("visible.txt"),
+            "the visible file must be the one kept: {files:?}"
+        );
     }
 
     #[test]
@@ -668,11 +700,21 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Include);
 
-        assert_eq!(files.len(), 2, "{files:?}");
-        assert!(files.iter().any(|f| f.to_string_lossy().contains(".env")));
-        assert!(files
-            .iter()
-            .any(|f| f.to_string_lossy().contains("visible.txt")));
+        assert_eq!(
+            files.len(),
+            2,
+            "Hidden::Include must walk both files: {files:?}"
+        );
+        assert!(
+            files.iter().any(|f| f.to_string_lossy().contains(".env")),
+            "the hidden .env must be walked with Hidden::Include: {files:?}"
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains("visible.txt")),
+            "the visible file must still be walked: {files:?}"
+        );
     }
 
     #[test]
@@ -688,12 +730,15 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Include);
 
-        assert!(files
-            .iter()
-            .any(|f| f.to_string_lossy().contains(".fini_test_hidden_marker")));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains(".fini_test_hidden_marker")),
+            "the hidden marker file must be walked with Hidden::Include: {files:?}"
+        );
         assert!(
             !files.iter().any(|f| f.to_string_lossy().contains(".git")),
-            "{files:?}"
+            "the .git directory must stay excluded even with Hidden::Include: {files:?}"
         );
     }
 
@@ -710,12 +755,15 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Include);
 
-        assert!(files
-            .iter()
-            .any(|f| f.to_string_lossy().contains(".fini_test_hidden_marker")));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains(".fini_test_hidden_marker")),
+            "the hidden marker file must be walked with Hidden::Include: {files:?}"
+        );
         assert!(
             !files.iter().any(|f| f.to_string_lossy().ends_with(".git")),
-            "{files:?}"
+            "a .git file must stay excluded even with Hidden::Include: {files:?}"
         );
     }
 
@@ -760,8 +808,15 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Skip);
 
-        assert_eq!(files.len(), 1);
-        assert!(!files[0].to_string_lossy().contains(".git"));
+        assert_eq!(
+            files.len(),
+            1,
+            "only the regular file must be walked: {files:?}"
+        );
+        assert!(
+            !files[0].to_string_lossy().contains(".git"),
+            "the .git directory must be skipped: {files:?}"
+        );
     }
 
     #[test]
@@ -776,12 +831,18 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Skip);
 
-        assert!(files
-            .iter()
-            .all(|f| !f.to_string_lossy().contains("ignored.txt")));
-        assert!(files
-            .iter()
-            .any(|f| f.to_string_lossy().contains("kept.txt")));
+        assert!(
+            files
+                .iter()
+                .all(|f| !f.to_string_lossy().contains("ignored.txt")),
+            "a gitignored file must not be walked: {files:?}"
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains("kept.txt")),
+            "a file not in .gitignore must be walked: {files:?}"
+        );
     }
 
     #[test]
@@ -804,9 +865,12 @@ mod tests {
                 .any(|f| f.to_string_lossy().contains("ignored.txt")),
             "outside a git repo, .gitignore must not be consulted: {files:?}"
         );
-        assert!(files
-            .iter()
-            .any(|f| f.to_string_lossy().contains("kept.txt")));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains("kept.txt")),
+            "a file outside any git repo must be walked: {files:?}"
+        );
     }
 
     #[test]
@@ -821,8 +885,15 @@ mod tests {
         let exclude = vec!["*.min.js".to_string(), "vendor/".to_string()];
         let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
-        assert_eq!(files.len(), 1);
-        assert!(files[0].to_string_lossy().contains("main.rs"));
+        assert_eq!(
+            files.len(),
+            1,
+            "both exclude patterns must apply: {files:?}"
+        );
+        assert!(
+            files[0].to_string_lossy().contains("main.rs"),
+            "only main.rs must survive the excludes: {files:?}"
+        );
     }
 
     #[test]
@@ -836,8 +907,15 @@ mod tests {
         let exclude = vec!["node_modules/".to_string()];
         let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
-        assert_eq!(files.len(), 1);
-        assert!(files[0].to_string_lossy().contains("app.js"));
+        assert_eq!(
+            files.len(),
+            1,
+            "node_modules/ must be pruned from the walk: {files:?}"
+        );
+        assert!(
+            files[0].to_string_lossy().contains("app.js"),
+            "only app.js must survive the exclude: {files:?}"
+        );
     }
 
     fn walk_from(cwd: &Path, paths: &[&Path], exclude: &[&str]) -> Walked {
@@ -876,7 +954,11 @@ mod tests {
             &["*.min.js", "vendor/"],
         );
 
-        assert_eq!(files, vec![kept, file_named_like_dir]);
+        assert_eq!(
+            files,
+            vec![kept, file_named_like_dir],
+            "excludes must apply to explicit file arguments, and vendor/ must not match a file named vendor"
+        );
     }
 
     #[test]
@@ -886,7 +968,11 @@ mod tests {
 
         let results = walk_from(dir.path(), &[&missing], &["*.min.js"]).entries;
 
-        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results.len(),
+            1,
+            "the missing file argument must yield exactly one entry: {results:?}"
+        );
         assert!(
             results[0].is_err(),
             "a path that does not exist must be reported, not hidden by an exclude: {results:?}"
@@ -928,8 +1014,16 @@ mod tests {
             ok_entries(walk_paths_from(None, &paths, &[exclude.to_string()], Hidden::Skip).unwrap())
         };
 
-        assert_eq!(walk(&vendored, "vendor/"), vec![vendored.clone()]);
-        assert_eq!(walk(&dir.path().join("src"), "/gen/"), vec![kept]);
+        assert_eq!(
+            walk(&vendored, "vendor/"),
+            vec![vendored.clone()],
+            "without a cwd, a file argument is matched by name only, so vendor/ above it must not exclude it"
+        );
+        assert_eq!(
+            walk(&dir.path().join("src"), "/gen/"),
+            vec![kept],
+            "without a cwd, /gen/ must anchor at the directory argument"
+        );
     }
 
     #[cfg(unix)]
@@ -1007,7 +1101,11 @@ mod tests {
 
         let files = walk_files_from(&cwd, &[&file], &["vendor/"]);
 
-        assert_eq!(files, vec![file]);
+        assert_eq!(
+            files,
+            vec![file],
+            "a vendor/ directory above the cwd must not exclude files under the cwd"
+        );
     }
 
     #[test]
@@ -1089,7 +1187,12 @@ mod tests {
             vec![excluded_file, excluded_dir],
             "an argument given twice in different spellings is reported once"
         );
-        assert_eq!(walked.entries.len(), 1, "{:?}", walked.entries);
+        assert_eq!(
+            walked.entries.len(),
+            1,
+            "only the kept file must remain as an entry: {:?}",
+            walked.entries
+        );
     }
 
     #[test]
@@ -1099,7 +1202,11 @@ mod tests {
 
         let walked = walk_from(dir.path(), &[dir.path()], &["vendor/"]);
 
-        assert!(walked.entries.is_empty(), "{:?}", walked.entries);
+        assert!(
+            walked.entries.is_empty(),
+            "vendor/ must prune everything under the walked directory: {:?}",
+            walked.entries
+        );
         assert!(
             walked.excluded_arguments.is_empty(),
             "only arguments are reported, not what a walk filters: {:?}",
@@ -1131,7 +1238,11 @@ mod tests {
         }
 
         let files = walk_files_from(dir.path(), &[&dir.path().join("src")], &["src/gen/"]);
-        assert_eq!(files, vec![kept]);
+        assert_eq!(
+            files,
+            vec![kept],
+            "src/gen/ must be excluded under the src directory argument"
+        );
 
         let files = walk_files_from(dir.path(), &[&dir.path().join("other")], &["src/gen/"]);
         assert_eq!(
@@ -1277,7 +1388,10 @@ mod tests {
         let result = walk_results(&paths, &exclude, Hidden::Skip);
 
         let err = result.expect_err("invalid glob pattern should error");
-        assert!(err.to_string().contains("invalid exclude pattern"));
+        assert!(
+            err.to_string().contains("invalid exclude pattern"),
+            "the error must say it is an invalid exclude pattern: {err}"
+        );
     }
 
     #[cfg(unix)]
@@ -1359,9 +1473,12 @@ mod tests {
         let paths = vec![dir.path().to_string_lossy().to_string()];
         let files = walk_ok(&paths, &[], Hidden::Skip);
 
-        assert!(files
-            .iter()
-            .all(|f| !f.to_string_lossy().contains("ignored.txt")));
+        assert!(
+            files
+                .iter()
+                .all(|f| !f.to_string_lossy().contains("ignored.txt")),
+            "an untracked gitignored file must stay excluded: {files:?}"
+        );
     }
 
     #[test]
@@ -1377,7 +1494,10 @@ mod tests {
         let exclude = vec!["tracked.env".to_string()];
         let files = walk_ok(&paths, &exclude, Hidden::Skip);
 
-        assert!(files.iter().all(|f| !f.ends_with("tracked.env")));
+        assert!(
+            files.iter().all(|f| !f.ends_with("tracked.env")),
+            "an explicit exclude must beat the tracked-file rescue: {files:?}"
+        );
     }
 
     #[test]
@@ -1479,10 +1599,25 @@ mod tests {
 
     #[test]
     fn test_issue_85_rejects_absolute_or_dotdot_tracked_paths() {
-        assert!(is_plain_relative_path(Path::new("src/main.rs")));
-        assert!(!is_plain_relative_path(Path::new("/etc/passwd")));
-        assert!(!is_plain_relative_path(Path::new("../outside.txt")));
-        assert!(!is_plain_relative_path(Path::new("a/../../outside.txt")));
-        assert!(!is_plain_relative_path(Path::new("./a.txt")));
+        assert!(
+            is_plain_relative_path(Path::new("src/main.rs")),
+            "a plain relative path must be accepted"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("/etc/passwd")),
+            "an absolute tracked path must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("../outside.txt")),
+            "a leading .. must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("a/../../outside.txt")),
+            "a .. component anywhere must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("./a.txt")),
+            "a . component must be rejected"
+        );
     }
 }

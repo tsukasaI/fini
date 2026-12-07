@@ -108,15 +108,31 @@ mod tests {
         let dir = TempDir::new().unwrap();
 
         let result = generate_init_file(dir.path());
-        assert!(result.is_ok());
+        assert!(
+            result.is_ok(),
+            "init in an empty directory must succeed: {result:?}"
+        );
 
         let path = result.unwrap();
-        assert!(path.exists());
-        assert_eq!(path, dir.path().join("fini.toml"));
+        assert!(
+            path.exists(),
+            "the returned config path must exist: {path:?}"
+        );
+        assert_eq!(
+            path,
+            dir.path().join("fini.toml"),
+            "the config must be created as fini.toml in the target directory"
+        );
 
         let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("[normalize]"));
-        assert!(content.contains("max_blank_lines"));
+        assert!(
+            content.contains("[normalize]"),
+            "the template must have a [normalize] section: {content:?}"
+        );
+        assert!(
+            content.contains("max_blank_lines"),
+            "the template must mention max_blank_lines: {content:?}"
+        );
     }
 
     #[test]
@@ -127,8 +143,15 @@ mod tests {
         fs::write(&config_path, "existing").unwrap();
 
         let result = generate_init_file(dir.path());
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            result.is_err(),
+            "init must refuse to overwrite an existing fini.toml: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists,
+            "an existing fini.toml must be reported as AlreadyExists"
+        );
     }
 
     #[cfg(unix)]
@@ -140,7 +163,11 @@ mod tests {
 
         let result = generate_init_file(dir.path());
 
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            result.unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists,
+            "a dangling fini.toml symlink must be reported as AlreadyExists"
+        );
         assert!(
             !target.exists(),
             "the template must not be written through the symlink"
@@ -150,7 +177,10 @@ mod tests {
     #[test]
     fn test_template_is_valid_toml() {
         let parsed: Result<FiniToml, _> = toml::from_str(FINI_TOML_TEMPLATE);
-        assert!(parsed.is_ok());
+        assert!(
+            parsed.is_ok(),
+            "the shipped template must parse as fini.toml: {parsed:?}"
+        );
     }
 
     // issue #82
@@ -195,18 +225,70 @@ mod tests {
         // Assert every field actually landed, so a key silently missed by the
         // uncomment logic above (or dropped from the template) fails loudly
         // instead of passing on an incompletely-uncommented template.
-        assert_eq!(config.exclude.as_deref().map(<[String]>::len), Some(4));
-        assert_eq!(config.normalize.max_blank_lines, Some(2));
-        assert_eq!(config.normalize.remove_zero_width, Some(true));
-        assert_eq!(config.normalize.remove_leading_blanks, Some(true));
-        assert_eq!(config.normalize.fix_code_blocks, Some(false));
-        assert_eq!(config.normalize.detect_todos, Some(true));
-        assert_eq!(config.normalize.detect_fixmes, Some(true));
-        assert_eq!(config.normalize.detect_debug, Some(true));
-        assert_eq!(config.normalize.strict_debug, Some(false));
-        assert_eq!(config.normalize.detect_secrets, Some(true));
-        assert_eq!(config.normalize.detect_bidi, Some(true));
-        assert_eq!(config.normalize.max_line_length, Some(120));
-        assert_eq!(config.normalize.max_file_size, Some(10_485_760));
+        assert_eq!(
+            config.exclude.as_deref().map(<[String]>::len),
+            Some(4),
+            "the template must list 4 exclude patterns"
+        );
+        assert_eq!(
+            config.normalize.max_blank_lines,
+            Some(2),
+            "the uncommented template must set max_blank_lines = 2"
+        );
+        assert_eq!(
+            config.normalize.remove_zero_width,
+            Some(true),
+            "the uncommented template must set remove_zero_width = true"
+        );
+        assert_eq!(
+            config.normalize.remove_leading_blanks,
+            Some(true),
+            "the uncommented template must set remove_leading_blanks = true"
+        );
+        assert_eq!(
+            config.normalize.fix_code_blocks,
+            Some(false),
+            "the uncommented template must set fix_code_blocks = false"
+        );
+        assert_eq!(
+            config.normalize.detect_todos,
+            Some(true),
+            "the uncommented template must set detect_todos = true"
+        );
+        assert_eq!(
+            config.normalize.detect_fixmes,
+            Some(true),
+            "the uncommented template must set detect_fixmes = true"
+        );
+        assert_eq!(
+            config.normalize.detect_debug,
+            Some(true),
+            "the uncommented template must set detect_debug = true"
+        );
+        assert_eq!(
+            config.normalize.strict_debug,
+            Some(false),
+            "the uncommented template must set strict_debug = false"
+        );
+        assert_eq!(
+            config.normalize.detect_secrets,
+            Some(true),
+            "the uncommented template must set detect_secrets = true"
+        );
+        assert_eq!(
+            config.normalize.detect_bidi,
+            Some(true),
+            "the uncommented template must set detect_bidi = true"
+        );
+        assert_eq!(
+            config.normalize.max_line_length,
+            Some(120),
+            "the uncommented template must set max_line_length = 120"
+        );
+        assert_eq!(
+            config.normalize.max_file_size,
+            Some(10_485_760),
+            "the uncommented template must set max_file_size = 10485760"
+        );
     }
 }
