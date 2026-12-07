@@ -6,7 +6,6 @@ pub struct FiniToml {
     #[serde(default)]
     pub normalize: NormalizeSection,
 
-    #[serde(default)]
     pub exclude: Option<Vec<String>>,
 }
 

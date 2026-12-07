@@ -123,13 +123,16 @@ fn main() -> ExitCode {
         return handle_init();
     }
 
-    let toml_config = match fini::load_configuration(cli.config.as_deref(), cli.quiet) {
-        Ok(config) => config,
-        Err(e) => {
-            eprintln!("Error: {}", fini::escape_multiline_message(&e));
-            return Exit::Error.into();
-        }
-    };
+    let cwd = std::env::current_dir().ok();
+
+    let toml_config =
+        match fini::load_configuration(cli.config.as_deref(), cwd.as_deref(), cli.quiet) {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("Error: {}", fini::escape_multiline_message(&e.to_string()));
+                return Exit::Error.into();
+            }
+        };
 
     let cli_options = build_cli_options(&cli);
 
@@ -152,7 +155,7 @@ fn main() -> ExitCode {
     }
 
     if !cli.quiet {
-        fini::check_editorconfig_warnings();
+        fini::check_editorconfig_warnings(cwd.as_deref());
     }
 
     let output_mode = if cli.quiet {
