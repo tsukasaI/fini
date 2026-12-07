@@ -692,16 +692,16 @@ mod tests {
                     let first = normalize_content(input, &config);
                     assert_eq!(
                         first.content, "\u{FEFF}\n",
-                        "a BOM with only blank content must normalize to a BOM and one newline: {input:?}"
+                        "a BOM with only blank or fence-only content must normalize to a BOM and one newline: {input:?} (fix_code_blocks={fix_code_blocks}, remove_leading_blanks={remove_leading_blanks})"
                     );
                     let second = normalize_content(&first.content, &config);
                     assert_eq!(
                         second.content, first.content,
-                        "a second pass over the BOM-only output must not change it: {input:?}"
+                        "a second pass over the BOM-only output must not change it: {input:?} (fix_code_blocks={fix_code_blocks}, remove_leading_blanks={remove_leading_blanks})"
                     );
                     assert!(
                         second.problems.is_empty(),
-                        "a second pass over the BOM-only output must report no problems: {input:?}"
+                        "a second pass over the BOM-only output must report no problems: {input:?} (fix_code_blocks={fix_code_blocks}, remove_leading_blanks={remove_leading_blanks})"
                     );
                 }
             }
@@ -1195,16 +1195,16 @@ mod tests {
             let result = normalize_content(kept, &config);
             assert_eq!(
                 result.content, kept,
-                "a fence padded by form feed or nbsp is not a fence and must be kept: {result:?}"
+                "a fence padded by form feed or nbsp is not a fence and must be kept: {kept:?}, {result:?}"
             );
             assert!(
                 result.problems.is_empty(),
-                "a kept fence-like line must report no problem: {result:?}"
+                "a kept fence-like line must report no problem: {kept:?}, {result:?}"
             );
             assert_eq!(
                 normalize_content(&result.content, &config).content,
                 kept,
-                "normalizing a kept fence-like line again must not change it: {result:?}"
+                "normalizing a kept fence-like line again must not change it: {kept:?}, {result:?}"
             );
         }
         for fence in [
@@ -1218,25 +1218,25 @@ mod tests {
             let result = normalize_content(fence, &config);
             assert_eq!(
                 result.content, "",
-                "a fence padded only by space, tab or fullwidth space must be removed: {result:?}"
+                "a fence padded only by space, tab or fullwidth space must be removed: {fence:?}, {result:?}"
             );
             assert!(
                 result
                     .problems
                     .iter()
                     .any(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant)),
-                "the removed padded fence must be reported as a code block remnant: {result:?}"
+                "the removed padded fence must be reported as a code block remnant: {fence:?}, {result:?}"
             );
             let wrapped = format!("a\n{fence}b\n");
             let once = normalize_content(&wrapped, &config).content;
             assert_eq!(
                 once, "a\nb\n",
-                "a fence between two lines must leave exactly those lines"
+                "a fence between two lines must leave exactly those lines: {wrapped:?}"
             );
             assert_eq!(
                 normalize_content(&once, &config).content,
                 once,
-                "removing a fence between two lines must be idempotent"
+                "removing a fence between two lines must be idempotent: {wrapped:?}"
             );
         }
     }
@@ -1391,23 +1391,23 @@ mod tests {
             assert_eq!(
                 normalize_content(&leading, &config).content,
                 leading,
-                "a leading line with only a form feed or nbsp is not blank and must be kept"
+                "a leading line holding only {ch:?} is not blank and must be kept: {leading:?}"
             );
             let bom_leading = format!("\u{feff}{leading}");
             assert_eq!(
                 normalize_content(&bom_leading, &config).content,
                 bom_leading,
-                "such a line after a BOM must be kept too"
+                "a line holding only {ch:?} after a BOM must be kept too: {bom_leading:?}"
             );
             let run = format!("a\n{ch}\n{ch}\n{ch}\nb\n");
             let result = normalize_content(&run, &config);
             assert_eq!(
                 result.content, run,
-                "a run of such lines must not be cut by the blank line limit: {result:?}"
+                "a run of lines holding only {ch:?} must not be cut by the blank line limit: {result:?}"
             );
             assert!(
                 result.problems.is_empty(),
-                "kept form feed or nbsp lines must report no problem: {result:?}"
+                "kept lines holding only {ch:?} must report no problem: {result:?}"
             );
         }
     }

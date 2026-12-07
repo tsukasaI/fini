@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(
             problems.len(),
             1,
-            "a {{ in a trailing comment must not hide the AWS key: {content:?}, {problems:?}"
+            "a {{{{ in a trailing comment must not hide the AWS key: {content:?}, {problems:?}"
         );
     }
 
