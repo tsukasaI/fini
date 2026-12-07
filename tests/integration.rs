@@ -2644,11 +2644,16 @@ fn test_issue_78_mixed_fix_and_detection() {
     fs::write(&file, "some code   \n// TODO: fix this later\n").unwrap();
 
     let output = fini_cmd().arg(&file).output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0 on a mixed file: {}",
+        stderr_of(&output)
+    );
 
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        "some code\n// TODO: fix this later\n"
+        "some code\n// TODO: fix this later\n",
+        "trailing whitespace must be fixed and the TODO line left as is"
     );
 
     let stdout = stdout_of(&output);
@@ -2690,7 +2695,10 @@ fn test_issue_80_explicit_config() {
         b"```rust\nfn main() {}\n```\n",
     );
     let stdout = stdout_of(&output);
-    assert_eq!(stdout, "fn main() {}\n");
+    assert_eq!(
+        stdout, "fn main() {}\n",
+        "fix_code_blocks from --config must apply to --stdin: {stdout:?}"
+    );
 }
 
 #[test]
@@ -2714,8 +2722,11 @@ fn test_issue_83() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail on CRLF line endings: {stdout:?}"
+    );
     assert!(
         stdout.contains("line endings normalized"),
         "must explain why the file failed --check: {stdout}"
@@ -2730,8 +2741,11 @@ fn test_issue_83_lone_cr() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail on lone CR line endings: {stdout:?}"
+    );
     assert!(
         stdout.contains("line endings normalized"),
         "must report the CR line endings: {stdout}"
@@ -2754,13 +2768,19 @@ fn test_issue_83_lf_only_no_crlf_bullet() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail on trailing whitespace: {stdout:?}"
+    );
     assert!(
         !stdout.contains("line endings normalized"),
         "an LF-only file must not get a CRLF bullet: {stdout}"
     );
-    assert!(stdout.contains("trailing whitespace at line 1"));
+    assert!(
+        stdout.contains("trailing whitespace at line 1"),
+        "trailing whitespace must be reported on line 1: {stdout:?}"
+    );
 }
 
 #[test]
@@ -2774,7 +2794,12 @@ fn test_issue_84() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "--init must refuse to overwrite an existing fini.toml: {}",
+        stderr_of(&output)
+    );
 }
 
 #[cfg(unix)]
@@ -2786,7 +2811,11 @@ fn test_issue_87() {
     fs::write(&file, "hello").unwrap();
 
     let output = fini_cmd().arg("--quiet").arg(&file).output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "a file with a newline in its name must still be processed: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     let lines: Vec<&str> = stdout.lines().collect();
@@ -2815,7 +2844,11 @@ fn test_issue_87_diff_header() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "--check must fail on a file missing its EOF newline: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     let header_lines = stdout.lines().filter(|l| l.starts_with("--- ")).count();
@@ -2823,7 +2856,10 @@ fn test_issue_87_diff_header() {
         header_lines, 1,
         "the embedded newline in the diff header must not add a header line: {stdout:?}"
     );
-    assert!(stdout.contains("evil\\nFixed"), "{stdout:?}");
+    assert!(
+        stdout.contains("evil\\nFixed"),
+        "the newline in the file name must be escaped in the output: {stdout:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -2872,7 +2908,10 @@ fn test_issue_87_walk_error_message() {
     );
 
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("evil\\nFixed"), "{stderr:?}");
+    assert!(
+        stderr.contains("evil\\nFixed"),
+        "the newline in the directory name must be escaped in the walk error: {stderr:?}"
+    );
     for line in stderr.lines() {
         assert!(
             line.starts_with("Error walking path:"),
@@ -2894,7 +2933,11 @@ fn test_issue_89() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "--diff --quiet must exit 0: {}",
+        stderr_of(&output)
+    );
 
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
@@ -2909,8 +2952,12 @@ fn test_issue_92() {
 
     let output = fini_cmd().arg("--check").arg(dir.path()).output().unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an empty target is not a --check failure: {stderr:?}"
+    );
     assert!(
         stderr.contains("no files matched"),
         "an empty target must not scan silently: {stderr:?}"
@@ -2928,8 +2975,12 @@ fn test_issue_92_quiet_still_warns() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an empty target is not a --check failure under --quiet: {stderr:?}"
+    );
     assert!(
         stderr.contains("no files matched"),
         "--quiet must not suppress the empty-scan warning: {stderr:?}"
@@ -2949,8 +3000,12 @@ fn test_issue_92_exclude_matches_everything() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "excluding every file is not a --check failure: {stderr:?}"
+    );
     assert!(
         stderr.contains("no files matched"),
         "an exclude pattern matching everything must not scan silently: {stderr:?}"
@@ -2966,18 +3021,34 @@ fn test_issue_94() {
     fs::write(&file, "hello\u{a0}").unwrap();
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a missing EOF newline must fail --check: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("missing EOF newline"), "{stdout:?}");
+    assert!(
+        stdout.contains("missing EOF newline"),
+        "the missing EOF newline must be reported: {stdout:?}"
+    );
     assert!(
         !stdout.contains("trailing whitespace"),
         "must not claim trailing whitespace for a line fix mode won't change: {stdout:?}"
     );
 
     let fix_output = fini_cmd().arg(&file).output().unwrap();
-    assert!(fix_output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\u{a0}\n");
+    assert!(
+        fix_output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&fix_output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\u{a0}\n",
+        "fix mode must add the EOF newline and keep the nbsp"
+    );
 }
 
 #[test]
@@ -2987,8 +3058,11 @@ fn test_issue_94_fullwidth_space_trailing() {
     fs::write(&file, "hello\u{3000}\n").unwrap();
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail on a trailing fullwidth space: {stdout:?}"
+    );
     assert!(
         stdout.contains("trailing whitespace"),
         "a trailing fullwidth space becomes trimmable ASCII whitespace \
@@ -2996,8 +3070,16 @@ fn test_issue_94_fullwidth_space_trailing() {
     );
 
     let fix_output = fini_cmd().arg(&file).output().unwrap();
-    assert!(fix_output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
+    assert!(
+        fix_output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&fix_output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\n",
+        "fix mode must drop the trailing fullwidth space"
+    );
 }
 
 #[test]
@@ -3012,9 +3094,15 @@ fn test_issue_94_keep_zero_width() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("missing EOF newline"), "{stdout:?}");
+    assert!(
+        !output.status.success(),
+        "--check must fail on a missing EOF newline: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("missing EOF newline"),
+        "the missing EOF newline must be reported: {stdout:?}"
+    );
     assert!(
         !stdout.contains("trailing whitespace"),
         "with --keep-zero-width, the space before the ZWSP is not actually \
@@ -3026,8 +3114,16 @@ fn test_issue_94_keep_zero_width() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(fix_output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello \u{200b}\n");
+    assert!(
+        fix_output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&fix_output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello \u{200b}\n",
+        "fix mode with --keep-zero-width must only add the EOF newline"
+    );
 }
 
 #[test]
@@ -3037,8 +3133,11 @@ fn test_issue_94_default_zero_width_removal_still_trims() {
     fs::write(&file, "hello \u{200b}").unwrap();
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
-    assert!(!output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail when the ZWSP hides trailing whitespace: {stdout:?}"
+    );
     assert!(
         stdout.contains("trailing whitespace"),
         "without --keep-zero-width, the ZWSP is removed first, exposing the \
@@ -3046,8 +3145,16 @@ fn test_issue_94_default_zero_width_removal_still_trims() {
     );
 
     let fix_output = fini_cmd().arg(&file).output().unwrap();
-    assert!(fix_output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
+    assert!(
+        fix_output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&fix_output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\n",
+        "fix mode must remove the ZWSP and the space before it"
+    );
 }
 
 #[test]
@@ -3066,8 +3173,17 @@ fn test_default_run_leaves_emoji_zwj_sequence_intact() {
     );
 
     let fix = fini_cmd().arg(&file).output().unwrap();
-    assert_eq!(fix.status.code(), Some(0));
-    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+    assert_eq!(
+        fix.status.code(),
+        Some(0),
+        "fix mode must exit 0: {}",
+        stderr_of(&fix)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        content,
+        "fix mode must leave the ZWJ emoji sequence intact"
+    );
 }
 
 #[test]
@@ -3129,8 +3245,11 @@ fn test_issue_95() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
     let stderr = stderr_of(&output);
+    assert!(
+        !output.status.success(),
+        "--check must fail on the unsuppressed secret: {stderr:?}"
+    );
     assert!(
         !stderr.contains("suppressed by fini:ignore"),
         "a secret must not be suppressed by a directive naming only \"todo\": {stderr:?}"
@@ -3154,8 +3273,11 @@ fn test_issue_95_no_phantom_suppression_on_clean_file() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(output.status.success());
     let stdout = stdout_of(&output);
+    assert!(
+        output.status.success(),
+        "--check must pass on a clean file: {stdout:?}"
+    );
     assert!(
         !stdout.contains("problems suppressed"),
         "a clean file must report zero suppressed problems: {stdout:?}"
@@ -3281,7 +3403,12 @@ fn test_issue_101() {
         .arg(dir.path())
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "--hidden must scan .env and fail on its secret: {}",
+        stdout_of(&output)
+    );
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("potential secret"),
@@ -3321,7 +3448,11 @@ fn test_issue_103() {
             .any(|l| l.contains("Skipping") && l.contains("big.txt")),
         "big.txt must be named in a skip line: {stdout:?}"
     );
-    assert_eq!(fs::read_to_string(&big).unwrap(), "x".repeat(2000));
+    assert_eq!(
+        fs::read_to_string(&big).unwrap(),
+        "x".repeat(2000),
+        "a skipped oversized file must be left untouched"
+    );
 
     assert!(
         !stdout
@@ -3361,8 +3492,16 @@ fn test_issue_103_raised_limit_allows_processing() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
+    assert!(
+        output.status.success(),
+        "a file under the raised limit must be processed: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\n",
+        "a file under the raised limit must be fixed"
+    );
 }
 
 #[test]
@@ -3377,7 +3516,11 @@ fn test_issue_104() {
         .arg(dir.path())
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "--check must fail on the TODO and the secret: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     let a_pos = stdout.find("a.py").expect("a.py header missing");
@@ -3407,7 +3550,11 @@ fn test_fix_diff_lists_detections_without_empty_diff_header() {
     fs::write(&file, "// TODO: x\n").unwrap();
 
     let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0 on a detection-only file: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     assert!(
@@ -3426,7 +3573,11 @@ fn test_fix_diff_lists_detections_without_empty_diff_header() {
         !stdout.contains("Would fix:"),
         "an unchanged file must not be labelled Would fix: {stdout:?}"
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "// TODO: x\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "// TODO: x\n",
+        "--diff must not write the file"
+    );
 }
 
 #[test]
@@ -3436,7 +3587,11 @@ fn test_fix_diff_shows_hunk_and_detections_together() {
     fs::write(&file, "x = 1  \n// TODO: x\n").unwrap();
 
     let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     assert!(
@@ -3447,7 +3602,11 @@ fn test_fix_diff_shows_hunk_and_detections_together() {
         stdout.contains("TODO comment at line 2"),
         "detection missing from --diff output: {stdout:?}"
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "x = 1  \n// TODO: x\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "x = 1  \n// TODO: x\n",
+        "--diff must not write the file"
+    );
 }
 
 #[test]
@@ -3457,7 +3616,11 @@ fn test_fix_diff_masked_collapse_lists_problems_under_header() {
     fs::write(&file, "password = \"hunter2hunter2\"  \n").unwrap();
 
     let output = fini_cmd().arg("--diff").arg(&file).output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     let header_pos = stdout.find("Would fix:").expect("Would fix header missing");
@@ -3493,10 +3656,13 @@ fn test_fix_diff_masked_collapse_lists_change_summary() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(output.status.success());
-
     let stdout = stdout_of(&output);
     let stderr = stderr_of(&output);
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0: {stdout:?} {stderr:?}"
+    );
+
     let header_pos = stdout.find("Would fix:").expect("Would fix header missing");
     let bullet_pos = stdout
         .find("  - trailing whitespace at line 1")
@@ -3534,10 +3700,14 @@ fn test_check_diff_masked_collapse_lists_change_summary() {
         .arg(&file)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-
     let stdout = stdout_of(&output);
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "--check must fail on the trailing whitespace: {stdout:?} {stderr:?}"
+    );
+
     let header_pos = stdout.find("Error:").expect("Error header missing");
     let bullet_pos = stdout
         .find("  - trailing whitespace at line 1")
@@ -3608,7 +3778,11 @@ fn test_fix_diff_masked_collapse_without_problems_still_names_file() {
         .arg(&file)
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fix mode must exit 0: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     assert!(
@@ -3737,7 +3911,11 @@ fn test_issue_85_rescues_tracked_file_ignored_by_submodule_gitignore() {
         .unwrap();
     let stdout = stdout_of(&output);
     let stderr = stderr_of(&output);
-    assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rescued TODO must fail --check: {stdout:?} {stderr:?}"
+    );
     assert!(
         stdout.contains("x.js") && stdout.contains("TODO"),
         "tracked submodule file hidden by the submodule's .gitignore not reported: {stdout:?} {stderr:?}"
@@ -3780,7 +3958,11 @@ fn test_rescue_does_not_run_submodule_fsmonitor_hook() {
     fs::remove_file(&marker).unwrap();
 
     let output = fini_cmd().arg("--check").arg(sup.path()).output().unwrap();
-    assert!(output.status.code().is_some());
+    assert!(
+        output.status.code().is_some(),
+        "fini must exit normally, not be killed by a signal: {:?}",
+        output.status
+    );
     assert!(
         !marker.exists(),
         "submodule core.fsmonitor hook ran during the rescue"
@@ -3796,7 +3978,10 @@ fn test_rescue_survives_uninitialized_submodule() {
         clone.path(),
         &["clone", "-q", sup.path().to_str().unwrap(), "."],
     );
-    assert!(!clone.path().join("sub").join(".git").exists());
+    assert!(
+        !clone.path().join("sub").join(".git").exists(),
+        "the clone must leave the submodule uninitialized for this test to mean anything"
+    );
     fs::write(clone.path().join("ignored.txt"), "// TODO: top\n").unwrap();
     fs::write(clone.path().join(".gitignore"), "ignored.txt\n").unwrap();
     clean_git(clone.path(), &["add", "-f", "ignored.txt"]);
@@ -3808,7 +3993,11 @@ fn test_rescue_survives_uninitialized_submodule() {
         .unwrap();
     let stdout = stdout_of(&output);
     let stderr = stderr_of(&output);
-    assert_eq!(output.status.code(), Some(1), "{stdout:?} {stderr:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the rescued TODO must fail --check: {stdout:?} {stderr:?}"
+    );
     assert!(
         stdout.contains("ignored.txt") && !stderr.contains("git ls-files"),
         "rescue failed with an uninitialized submodule: {stdout:?} {stderr:?}"
@@ -3825,11 +4014,15 @@ fn test_issue_279_check_reports_bidi_control_and_fix_mode_leaves_it() {
     fs::write(&file, BIDI_LINE).unwrap();
 
     let check = fini_cmd().arg("--check").arg(&file).output().unwrap();
-    assert_eq!(check.status.code(), Some(1));
     let stdout = stdout_of(&check);
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "a bidi control must fail --check: {stdout:?}"
+    );
     assert!(
         stdout.contains("bidirectional control character at line 1"),
-        "{stdout:?}"
+        "the bidi control must be reported on line 1: {stdout:?}"
     );
 
     let fix = fini_cmd().arg(&file).output().unwrap();
@@ -3838,7 +4031,11 @@ fn test_issue_279_check_reports_bidi_control_and_fix_mode_leaves_it() {
         Some(0),
         "fix mode never fails on a detection"
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), BIDI_LINE);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        BIDI_LINE,
+        "fix mode must report the bidi control without rewriting it"
+    );
 }
 
 #[test]
@@ -3861,7 +4058,8 @@ fn test_issue_279_no_detect_bidi_flag() {
     );
     assert!(
         stderr_of(&output).is_empty(),
-        "the CLI flag is the user's own choice and needs no warning"
+        "the CLI flag is the user's own choice and needs no warning: {:?}",
+        stderr_of(&output)
     );
 }
 
@@ -3882,8 +4080,12 @@ fn test_issue_279_config_disable_warns_even_when_quiet() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "disabling detect_bidi must make the bidi file pass --check: {stderr:?}"
+    );
     assert!(
         stderr.contains("disables bidirectional control detection"),
         "missing security-posture warning: {stderr:?}"
@@ -3902,8 +4104,12 @@ fn test_issue_279_suppressed_bidi_control_leaves_audit_trail() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0), "suppression must still work");
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "suppression must still work: {stderr:?}"
+    );
     assert!(
         stderr.contains("rtl.js:1 bidirectional control character suppressed by fini:ignore"),
         "missing stderr audit trail: {stderr:?}"
@@ -3917,8 +4123,12 @@ fn test_issue_279_bare_ignore_in_stdin_mode_leaves_audit_trail() {
         "x = \"\u{2067}a\u{2069}\"; // fini:ignore\n".as_bytes(),
     );
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a bare fini:ignore must suppress the bidi control: {stderr:?}"
+    );
     assert!(
         stderr.contains("stdin:1 bidirectional control character suppressed by fini:ignore"),
         "a directive naming no kind must leave the trail too: {stderr:?}"
@@ -3937,16 +4147,20 @@ fn test_issue_279_ignore_next_line_is_audited_and_not_counted_as_a_secret() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "ignore-next-line must suppress the bidi control: {stderr:?}"
+    );
     assert!(
         stderr.contains("rtl.js:2 bidirectional control character suppressed by fini:ignore"),
-        "{stderr:?}"
+        "the suppressed bidi control must leave a stderr audit trail: {stderr:?}"
     );
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("1 problems suppressed by fini:ignore"),
-        "{stdout:?}"
+        "the suppression must be counted in the summary: {stdout:?}"
     );
     assert!(
         !stdout.contains("secrets)"),
@@ -3968,15 +4182,19 @@ fn test_symlink_inside_a_walked_directory_is_counted_and_listed() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stdout = stdout_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a skipped symlink is not a --check failure: {stdout:?}"
+    );
     assert!(
         stdout.contains("Skipping symlink: d/link.txt"),
-        "{stdout:?}"
+        "the skipped symlink must be listed under --verbose: {stdout:?}"
     );
     assert!(
         stdout.contains("1 files skipped (see --verbose)"),
-        "{stdout:?}"
+        "the skipped symlink must be counted in the summary: {stdout:?}"
     );
     assert_eq!(
         fs::read_link(dir.path().join("d/link.txt")).unwrap(),
@@ -3999,8 +4217,12 @@ fn test_directory_holding_only_symlinks_still_warns_that_nothing_was_scanned() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
     let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a directory holding only symlinks is not a --check failure: {stderr:?}"
+    );
     assert!(
         stderr.contains("no files matched"),
         "listing a symlink as skipped is not scanning anything: {stderr:?}"
@@ -4032,7 +4254,7 @@ fn test_ignore_directive_works_in_other_comment_styles() {
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("3 problems suppressed by fini:ignore"),
-        "{stdout:?}"
+        "all three suppressions must be counted in the summary: {stdout:?}"
     );
 }
 
@@ -4068,9 +4290,19 @@ fn run_with_unwritable_stderr(args: &[&str], stdin_file: Option<&Path>) -> Outpu
 #[cfg(unix)]
 fn assert_exit_2_with_error_line(output: &Output, message: &str) {
     let stderr = stderr_of(output);
-    assert_eq!(output.status.code(), Some(2), "stderr: {stderr:?}");
-    assert!(stderr.contains(message), "{stderr:?}");
-    assert!(!stderr.contains("panicked"), "{stderr:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unwritable stream must exit 2: {stderr:?}"
+    );
+    assert!(
+        stderr.contains(message),
+        "the write failure must be reported on stderr: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "a write failure must not panic: {stderr:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -4082,7 +4314,12 @@ fn test_check_exits_2_when_suppressed_secret_audit_cannot_be_written() {
 
     let output = run_with_unwritable_stderr(&["--check", file.to_str().unwrap()], None);
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unwritable audit trail must exit 2: {}",
+        stdout_of(&output)
+    );
 }
 
 #[cfg(unix)]
@@ -4094,7 +4331,12 @@ fn test_stdin_exits_2_when_suppressed_secret_audit_cannot_be_written() {
 
     let output = run_with_unwritable_stderr(&["--stdin", "--check"], Some(&input));
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unwritable audit trail must exit 2: {}",
+        stdout_of(&output)
+    );
 }
 
 #[cfg(unix)]
