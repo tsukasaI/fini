@@ -1,4 +1,5 @@
 use crate::atomic_write::write_atomic;
+use crate::exit::Exit;
 use crate::normalize::{
     normalize_content, NormalizeConfig, NormalizeResult, Problem, ProblemKind, FIX_KIND_IGNORE_HINT,
 };
@@ -57,6 +58,17 @@ impl RunResult {
 
     pub fn has_errors(&self) -> bool {
         self.errors > 0
+    }
+
+    #[must_use]
+    pub fn exit(&self, check_only: bool) -> Exit {
+        if self.has_errors() {
+            Exit::Error
+        } else if check_only && self.has_problems() {
+            Exit::Problems
+        } else {
+            Exit::Success
+        }
     }
 }
 

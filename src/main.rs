@@ -4,12 +4,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use fini::{
-    check_editorconfig_conflicts, escape_line_breaks, escape_multiline_message, find_config_file,
-    find_editorconfig, generate_init_file, load_config, merge_exclude_patterns,
-    merge_normalize_config, normalize_content, parse_editorconfig, print_check_report_to,
-    print_problems_to, read_gated, run, safe_path_display, should_use_colors,
-    warn_suppressed_security_detections, CliNormalizeOptions, Colors, Config, FiniToml,
-    OutputContext, OutputMode, SkipReason, DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
+    check_editorconfig_warnings, escape_line_breaks, escape_multiline_message, generate_init_file,
+    load_configuration, merge_exclude_patterns, merge_normalize_config, run, run_stdin,
+    safe_path_display, should_use_colors, warn_config_downgrades, CliNormalizeOptions, Config,
+    Exit, OutputContext, OutputMode, StdinOptions,
 };
 
 mod sigpipe;
@@ -130,11 +128,11 @@ fn main() -> ExitCode {
         return handle_init();
     }
 
-    let toml_config = match load_configuration(&cli.config, cli.quiet) {
+    let toml_config = match load_configuration(cli.config.as_deref(), cli.quiet) {
         Ok(config) => config,
         Err(e) => {
             eprintln!("Error: {}", escape_multiline_message(&e));
-            return ExitCode::from(2);
+            return Exit::Error.into();
         }
     };
 
@@ -143,26 +141,19 @@ fn main() -> ExitCode {
     let normalize =
         merge_normalize_config(&cli_options, toml_config.as_ref().map(|c| &c.normalize));
 
-    // A repo-local fini.toml can disable secret detection for the repo being scanned (issue #45):
-    // allowed, but warned even under --quiet. Must stay above the --stdin return: stdin mode
-    // loads the same config.
-    if !normalize.detect_secrets && !cli.no_detect_secrets {
-        eprintln!("Warning: config file disables secret detection (detect_secrets = false)");
-    }
-    if !normalize.detect_bidi && !cli.no_detect_bidi {
-        eprintln!(
-            "Warning: config file disables bidirectional control detection (detect_bidi = false)"
-        );
-    }
-    if cli.max_file_size.is_none() && normalize.max_file_size < DEFAULT_MAX_FILE_SIZE {
-        eprintln!(
-            "Warning: config file lowers max_file_size to {} bytes; larger input is not checked",
-            normalize.max_file_size
-        );
-    }
+    // Must stay above the --stdin return: stdin mode loads the same config.
+    warn_config_downgrades(&normalize, &cli_options);
 
     if cli.stdin {
-        return handle_stdin(&cli, &normalize);
+        return run_stdin(
+            StdinOptions {
+                check: cli.check,
+                quiet: cli.quiet,
+                diff: cli.diff,
+            },
+            &normalize,
+        )
+        .into();
     }
 
     if !cli.quiet {
@@ -197,15 +188,7 @@ fn main() -> ExitCode {
     let ctx = OutputContext::new(output_mode, use_colors, cli.verbose, show_progress);
 
     match run(&cli.paths, &config, &ctx) {
-        Ok(result) => {
-            if result.has_errors() {
-                ExitCode::from(2)
-            } else if config.check_only && result.has_problems() {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
+        Ok(result) => result.exit(config.check_only).into(),
         Err(e) => {
             // Can embed a user-supplied --exclude pattern (issue #87).
             // Best-effort: the failure being reported may be an unwritable stderr, and eprintln!
@@ -215,7 +198,7 @@ fn main() -> ExitCode {
                 "Error: {}",
                 escape_line_breaks(&e.to_string())
             );
-            ExitCode::from(2)
+            Exit::Error.into()
         }
     }
 }
@@ -228,130 +211,7 @@ fn handle_init() -> ExitCode {
         }
         Err(e) => {
             eprintln!("Error: {e}");
-            ExitCode::from(2)
-        }
-    }
-}
-
-fn handle_stdin(cli: &Cli, normalize: &fini::NormalizeConfig) -> ExitCode {
-    let input = match read_gated(io::stdin().lock(), normalize.max_file_size) {
-        Ok(Ok(input)) => input,
-        Ok(Err(SkipReason::Empty)) => String::new(),
-        Ok(Err(reason)) => {
-            eprintln!("Error: stdin skipped: {}", reason.label());
-            return ExitCode::from(2);
-        }
-        Err(e) => {
-            eprintln!("Error reading stdin: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let result = normalize_content(&input, normalize);
-
-    if let Err(e) = warn_suppressed_security_detections("stdin", &result.suppressed) {
-        let _ = writeln!(io::stderr(), "Error: {e}");
-        return ExitCode::from(2);
-    }
-    if result.ignores_only_fix_kinds && !cli.quiet {
-        eprintln!("{FIX_KIND_IGNORE_HINT}");
-    }
-
-    if cli.check {
-        if result.has_changes() || result.has_detection_problems() {
-            if !cli.quiet {
-                // Diagnostics go to stderr so stdout keeps its "normalized
-                // content only" contract (issue #38). Best-effort: a closed
-                // stderr must not mask the check failure exit code.
-                let _ = print_check_report_to(
-                    &mut io::stderr().lock(),
-                    "stdin",
-                    &input,
-                    &result,
-                    cli.diff,
-                    // Uncolored on purpose: should_use_colors checks the
-                    // stdout TTY, not stderr, where this report goes.
-                    &Colors::new(false),
-                    normalize.remove_zero_width,
-                );
-            }
-            return ExitCode::from(1);
-        }
-        return ExitCode::SUCCESS;
-    }
-
-    let mut stdout = io::stdout().lock();
-    if let Err(e) = write!(stdout, "{}", result.content).and_then(|()| stdout.flush()) {
-        eprintln!("Error writing stdout: {e}");
-        return ExitCode::from(2);
-    }
-
-    // Fix mode exits 0 on detections, so this report is their only trace. Stderr, not stdout,
-    // which carries the normalized content only; best-effort like the check report. Not
-    // unconditional: editor filters (`:%!fini --stdin`, Emacs shell-command-on-region) merge
-    // stderr into the buffer they replace, so the report would be written into the user's file.
-    if !cli.quiet && io::stderr().is_terminal() && result.has_detection_problems() {
-        let detections: Vec<_> = result
-            .problems
-            .iter()
-            .filter(|p| p.kind.is_detection_only())
-            .cloned()
-            .collect();
-        let mut stderr = io::stderr().lock();
-        let _ = writeln!(stderr, "Detected: stdin");
-        let _ = print_problems_to(&mut stderr, &detections);
-    }
-
-    ExitCode::SUCCESS
-}
-
-fn load_configuration(
-    explicit_path: &Option<PathBuf>,
-    quiet: bool,
-) -> Result<Option<FiniToml>, String> {
-    let p = match explicit_path {
-        Some(explicit) => explicit.clone(),
-        None => {
-            let Some(discovery) = std::env::current_dir().ok().map(|d| find_config_file(&d)) else {
-                return Ok(None);
-            };
-            // Only discovered paths are skipped, not --config, which the user chose. Warned even
-            // under --quiet, like the config warnings in main().
-            for skipped in &discovery.skipped {
-                eprintln!(
-                    "Warning: ignoring {}: not a regular file (a symlink?); pass it with --config to use it",
-                    safe_path_display(skipped)
-                );
-            }
-            let Some(found) = discovery.found else {
-                return Ok(None);
-            };
-            found
-        }
-    };
-
-    match load_config(&p) {
-        Ok(config) => {
-            if !quiet {
-                eprintln!("Using config: {}", safe_path_display(&p));
-            }
-            Ok(Some(config))
-        }
-        Err(e) => Err(format!("{}: {e}", safe_path_display(&p))),
-    }
-}
-
-fn check_editorconfig_warnings() {
-    if let Some(editorconfig_path) = std::env::current_dir()
-        .ok()
-        .and_then(|d| find_editorconfig(&d))
-    {
-        if let Ok(settings) = parse_editorconfig(&editorconfig_path) {
-            for warning in check_editorconfig_conflicts(&settings) {
-                // The warning quotes a value from `.editorconfig`, which the
-                // scanned repository controls.
-                eprintln!("Warning: {}", escape_line_breaks(&warning));
-            }
+            Exit::Error.into()
         }
     }
 }
