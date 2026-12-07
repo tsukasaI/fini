@@ -59,22 +59,22 @@ class Fini < Formula
 
   on_macos do
     on_intel do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_MAC_INTEL.tar.gz"
       sha256 "$SHA_MAC_INTEL"
     end
     on_arm do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_MAC_ARM.tar.gz"
       sha256 "$SHA_MAC_ARM"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_LINUX_INTEL.tar.gz"
       sha256 "$SHA_LINUX_INTEL"
     end
     on_arm do
-      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/tsukasaI/fini/releases/download/v#{version}/fini-$TARGET_LINUX_ARM.tar.gz"
       sha256 "$SHA_LINUX_ARM"
     end
   end
