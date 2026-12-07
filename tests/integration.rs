@@ -97,7 +97,12 @@ fn run_stdin_with(mut cmd: Command, args: &[&str], input: &[u8]) -> Output {
 #[test]
 fn test_version_output_shape_is_stable() {
     let output = fini_cmd().arg("--version").output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "--version must exit 0: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     let version = stdout
@@ -120,9 +125,17 @@ fn test_check_mode_no_modification() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello",
+        "--check must not modify the file"
+    );
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "--check must exit non-zero for a file without an EOF newline: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -133,7 +146,11 @@ fn test_check_mode_exit_code_0_when_no_problems() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "--check must exit 0 for a clean file: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -146,8 +163,14 @@ fn test_quiet_mode_output() {
 
     let stdout = stdout_of(&output);
 
-    assert!(stdout.contains("test.txt"));
-    assert!(!stdout.contains("Fixed:"));
+    assert!(
+        stdout.contains("test.txt"),
+        "--quiet must still list the changed file: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("Fixed:"),
+        "--quiet must not print the Fixed: line: {stdout:?}"
+    );
 }
 
 #[test]
@@ -158,12 +181,23 @@ fn test_normal_mode_fixes_files() {
 
     let output = fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\n",
+        "a missing EOF newline must be added"
+    );
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "fixing a file must exit 0: {}",
+        stderr_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("Fixed:"));
+    assert!(
+        stdout.contains("Fixed:"),
+        "a fixed file must be reported as Fixed: {stdout:?}"
+    );
 }
 
 #[test]
@@ -176,8 +210,14 @@ fn test_diff_mode_shows_changes() {
 
     let stdout = stdout_of(&output);
 
-    assert!(stdout.contains("---"));
-    assert!(stdout.contains("+++"));
+    assert!(
+        stdout.contains("---"),
+        "--diff must print the old-file header: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("+++"),
+        "--diff must print the new-file header: {stdout:?}"
+    );
 }
 
 #[test]
@@ -188,9 +228,17 @@ fn test_skip_binary_files() {
 
     let output = fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(fs::read(&file).unwrap(), b"hello\x00world");
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"hello\x00world",
+        "a binary file must be left untouched"
+    );
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "skipping a binary file must exit 0: {}",
+        stderr_of(&output)
+    );
 }
 
 #[test]
@@ -201,7 +249,11 @@ fn test_fix_trailing_whitespace() {
 
     fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\nworld\n",
+        "trailing whitespace must be stripped from every line"
+    );
 }
 
 #[test]
@@ -212,7 +264,11 @@ fn test_fix_crlf_line_endings() {
 
     fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "line1\nline2\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "line1\nline2\n",
+        "CRLF line endings must be converted to LF"
+    );
 }
 
 #[test]
@@ -223,11 +279,21 @@ fn test_fix_fullwidth_space() {
 
     let output = fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello world\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello world\n",
+        "the full-width space must become a plain space"
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("Warning:"));
-    assert!(stdout.contains("full-width space"));
+    assert!(
+        stdout.contains("Warning:"),
+        "the full-width space fix must emit a warning: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("full-width space"),
+        "the warning must name the full-width space: {stdout:?}"
+    );
 }
 
 #[test]
@@ -240,8 +306,16 @@ fn test_multiple_files() {
 
     fini_cmd().arg(&file1).arg(&file2).output().unwrap();
 
-    assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world\n");
+    assert_eq!(
+        fs::read_to_string(&file1).unwrap(),
+        "hello\n",
+        "the first file must get its EOF newline"
+    );
+    assert_eq!(
+        fs::read_to_string(&file2).unwrap(),
+        "world\n",
+        "the second file must get its EOF newline"
+    );
 }
 
 #[test]
@@ -259,7 +333,11 @@ fn test_many_files_preserve_order_and_identity_across_chunks() {
     }
 
     let output = cmd.output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "a run over many files must exit 0: {}",
+        stderr_of(&output)
+    );
 
     for i in 0..file_count {
         let content = fs::read_to_string(dir.path().join(format!("file{i:04}.txt"))).unwrap();
@@ -299,11 +377,13 @@ fn test_directory_recursive() {
 
     assert_eq!(
         fs::read_to_string(dir.path().join("file1.txt")).unwrap(),
-        "hello\n"
+        "hello\n",
+        "a top-level file must be fixed in directory mode"
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("subdir/file2.txt")).unwrap(),
-        "world\n"
+        "world\n",
+        "a nested file must be fixed in directory mode"
     );
 }
 
@@ -317,15 +397,33 @@ fn test_init_creates_config_file() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
-    assert_eq!(stdout_of(&output).trim_end(), "Created fini.toml");
+    assert!(
+        output.status.success(),
+        "--init must exit 0: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        stdout_of(&output).trim_end(),
+        "Created fini.toml",
+        "--init must report only the created file name"
+    );
 
     let config_path = dir.path().join("fini.toml");
-    assert!(config_path.exists());
+    assert!(
+        config_path.exists(),
+        "--init must create fini.toml at {}",
+        config_path.display()
+    );
 
     let content = fs::read_to_string(&config_path).unwrap();
-    assert!(content.contains("[normalize]"));
-    assert!(content.contains("max_blank_lines"));
+    assert!(
+        content.contains("[normalize]"),
+        "the template must have a [normalize] section: {content:?}"
+    );
+    assert!(
+        content.contains("max_blank_lines"),
+        "the template must list max_blank_lines: {content:?}"
+    );
 }
 
 #[test]
@@ -340,7 +438,12 @@ fn test_init_fails_if_config_exists() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "--init must exit 2 when fini.toml exists: {}",
+        stderr_of(&output)
+    );
 }
 
 #[cfg(unix)]
@@ -356,7 +459,12 @@ fn test_init_does_not_write_through_a_dangling_symlink() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "--init must exit 2 instead of writing through a dangling symlink: {}",
+        stderr_of(&output)
+    );
     assert!(
         !target.exists(),
         "the template must not be written through the symlink"
@@ -386,7 +494,11 @@ fix_code_blocks = true
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "fn main() {}\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "fn main() {}\n",
+        "fix_code_blocks from the config file must remove the fences"
+    );
 }
 
 #[test]
@@ -410,7 +522,7 @@ fn test_cli_overrides_config_file() {
         assert_eq!(
             output.status.code(),
             Some(0),
-            "{flags:?}: {:?}",
+            "run with {flags:?} must exit 0: {:?}",
             stderr_of(&output)
         );
         fs::read_to_string(&file).unwrap()
@@ -453,7 +565,11 @@ remove_zero_width = false
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello\u{200B}world\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello\u{200B}world\n",
+        "remove_zero_width = false must keep the zero-width space"
+    );
 }
 
 #[test]
@@ -482,7 +598,11 @@ fix_code_blocks = true
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "code\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "code\n",
+        "--config must load the explicit config path"
+    );
 }
 
 #[test]
@@ -508,7 +628,11 @@ max_blank_lines = 1
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "line1\n\nline2\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "line1\n\nline2\n",
+        "max_blank_lines = 1 from the config must collapse the blank run"
+    );
 }
 
 #[test]
@@ -534,7 +658,11 @@ fix_code_blocks = true
         .arg(&file)
         .output()
         .unwrap();
-    assert!(fix_output.status.success());
+    assert!(
+        fix_output.status.success(),
+        "the fix run must exit 0: {}",
+        stderr_of(&fix_output)
+    );
 
     let check_output = fini_cmd()
         .current_dir(dir.path())
@@ -565,9 +693,17 @@ fn test_invalid_config_toml_exits_2() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an invalid config must exit 2: {}",
+        stderr_of(&output)
+    );
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("Error"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Error"),
+        "an invalid config must print an Error line: {stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -653,8 +789,15 @@ fn test_directory_named_fini_toml_is_skipped_with_a_warning() {
         .unwrap();
 
     let stderr = stderr_of(&output);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a directory named fini.toml must not fail the run: {stderr}"
+    );
+    assert!(
+        stderr.contains("Warning: ignoring"),
+        "a directory named fini.toml must be warned about: {stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -674,8 +817,15 @@ fn test_dangling_fini_toml_symlink_is_warned_about() {
         .unwrap();
 
     let stderr = stderr_of(&output);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    assert!(stderr.contains("Warning: ignoring"), "stderr: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a dangling fini.toml symlink must not fail the run: {stderr}"
+    );
+    assert!(
+        stderr.contains("Warning: ignoring"),
+        "a dangling fini.toml symlink must be warned about: {stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -697,8 +847,16 @@ fn test_explicit_config_symlink_is_still_read() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "code\n");
+    assert!(
+        output.status.success(),
+        "an explicit symlinked config must still be read: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "code\n",
+        "the symlinked config must apply fix_code_blocks"
+    );
 }
 
 #[test]
@@ -714,7 +872,12 @@ fn test_invalid_config_toml_escapes_terminal_controls() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an invalid config must exit 2: {}",
+        stderr_of(&output)
+    );
     for raw in [0x1b_u8, b'\r'] {
         assert!(
             !output.stderr.contains(&raw),
@@ -723,7 +886,10 @@ fn test_invalid_config_toml_escapes_terminal_controls() {
         );
     }
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("\\x1b[2J"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\\x1b[2J"),
+        "the escape sequence must be shown escaped: {stderr}"
+    );
     assert!(
         stderr.contains("o\\rops\n"),
         "the lone CR is shown escaped and the CRLF's CR is dropped: {stderr:?}"
@@ -749,9 +915,17 @@ fn test_invalid_config_toml_cannot_forge_an_output_line() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an invalid config must exit 2: {}",
+        stderr_of(&output)
+    );
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("forged"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("forged"),
+        "the error must echo the offending key: {stderr}"
+    );
     let lines_at_column_0: Vec<&str> = stderr
         .lines()
         .skip(1)
@@ -779,7 +953,12 @@ fn test_editorconfig_warning_escapes_terminal_controls() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a bad editorconfig value must only warn: {}",
+        stderr_of(&output)
+    );
     assert!(
         !output.stderr.contains(&0x1b),
         "raw ESC in stderr: {:?}",
@@ -807,9 +986,17 @@ fn test_config_unknown_key_exits_2() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unknown config key must exit 2: {}",
+        stderr_of(&output)
+    );
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("Error"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Error"),
+        "an unknown config key must print an Error line: {stderr}"
+    );
 }
 
 #[test]
@@ -825,9 +1012,17 @@ fn test_explicit_config_path_missing_exits_2() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a missing --config path must exit 2: {}",
+        stderr_of(&output)
+    );
     let stderr = stderr_of(&output);
-    assert!(stderr.contains("Error"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Error"),
+        "a missing --config path must print an Error line: {stderr}"
+    );
 }
 
 #[test]
@@ -838,10 +1033,17 @@ fn test_cli_detects_todo_in_check_mode() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "a TODO must fail --check: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("TODO"));
+    assert!(
+        stdout.contains("TODO"),
+        "the TODO must be reported: {stdout:?}"
+    );
 }
 
 #[test]
@@ -852,10 +1054,17 @@ fn test_cli_detects_debug_code_in_check_mode() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "debug code must fail --check: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("console.log"));
+    assert!(
+        stdout.contains("console.log"),
+        "console.log must be reported: {stdout:?}"
+    );
 }
 
 #[test]
@@ -866,10 +1075,17 @@ fn test_cli_detects_secret_pattern() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "a secret must fail --check: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("secret"));
+    assert!(
+        stdout.contains("secret"),
+        "the secret hint must be reported: {stdout:?}"
+    );
 }
 
 #[test]
@@ -886,10 +1102,18 @@ fn test_cli_detects_long_lines() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a line over --max-line-length must exit 1: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
-    assert!(stdout.contains("too long"));
+    assert!(
+        stdout.contains("too long"),
+        "the long line must be reported as too long: {stdout:?}"
+    );
 }
 
 #[test]
@@ -907,7 +1131,11 @@ fn test_cli_disable_todo_detection() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "--check with every detection off must exit 0: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -955,7 +1183,12 @@ fn test_each_no_detect_flag_turns_off_exactly_its_detection() {
             .arg(&file)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{flag}");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{flag} must still exit 1 because the other detections remain: {}",
+            stdout_of(&output)
+        );
         let stdout = stdout_of(&output);
         for (_, label) in detections {
             assert_eq!(
@@ -974,15 +1207,36 @@ fn test_keep_leading_blanks_and_fix_code_blocks_flags() {
     let run = |content: &str, flags: &[&str]| -> String {
         fs::write(&file, content).unwrap();
         let output = fini_cmd().args(flags).arg(&file).output().unwrap();
-        assert_eq!(output.status.code(), Some(0), "{flags:?}");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "run with {flags:?} must exit 0: {}",
+            stderr_of(&output)
+        );
         fs::read_to_string(&file).unwrap()
     };
 
-    assert_eq!(run("\n\nx\n", &[]), "x\n");
-    assert_eq!(run("\n\nx\n", &["--keep-leading-blanks"]), "\n\nx\n");
+    assert_eq!(
+        run("\n\nx\n", &[]),
+        "x\n",
+        "leading blank lines must be removed by default"
+    );
+    assert_eq!(
+        run("\n\nx\n", &["--keep-leading-blanks"]),
+        "\n\nx\n",
+        "--keep-leading-blanks must keep the leading blank lines"
+    );
 
-    assert_eq!(run("```rust\nx\n```\n", &[]), "```rust\nx\n```\n");
-    assert_eq!(run("```rust\nx\n```\n", &["--fix-code-blocks"]), "x\n");
+    assert_eq!(
+        run("```rust\nx\n```\n", &[]),
+        "```rust\nx\n```\n",
+        "code fences must be kept by default"
+    );
+    assert_eq!(
+        run("```rust\nx\n```\n", &["--fix-code-blocks"]),
+        "x\n",
+        "--fix-code-blocks must remove the fences"
+    );
 }
 
 #[test]
@@ -999,7 +1253,11 @@ fn test_cli_default_excludes_console_error() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "console.error must not be flagged by default: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -1028,7 +1286,11 @@ detect_secrets = false
         .output()
         .unwrap();
 
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "detections disabled in the config must not fail --check: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -1044,15 +1306,23 @@ fn test_invalid_exclude_pattern_fails_closed() {
         .output()
         .unwrap();
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "an invalid exclude pattern must fail the run: {}",
+        stderr_of(&output)
+    );
 
     let stderr = stderr_of(&output);
     assert!(
         stderr.contains("invalid exclude pattern"),
-        "stderr: {stderr}"
+        "the error must name the invalid exclude pattern: {stderr}"
     );
 
-    assert_eq!(fs::read_to_string(&file).unwrap(), "hello   \n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello   \n",
+        "the file must stay untouched when the exclude pattern is invalid"
+    );
 }
 
 #[test]
@@ -1063,7 +1333,12 @@ fn test_exit_code_0_on_success() {
 
     let output = fini_cmd().arg(&file).output().unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a fixable file must exit 0 after the fix: {}",
+        stderr_of(&output)
+    );
 }
 
 #[test]
@@ -1074,7 +1349,12 @@ fn test_exit_code_1_on_check_mode_problems() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "--check must exit 1 when a problem exists: {}",
+        stdout_of(&output)
+    );
 }
 
 #[test]
@@ -1100,7 +1380,11 @@ fn test_check_mode_reports_original_line_number_after_leading_blanks_removed() {
 
     let output = fini_cmd().arg("--check").arg(&file).output().unwrap();
 
-    assert!(!output.status.success());
+    assert!(
+        !output.status.success(),
+        "a TODO must fail --check: {}",
+        stdout_of(&output)
+    );
 
     let stdout = stdout_of(&output);
     assert!(
@@ -1122,7 +1406,12 @@ fn test_exit_code_2_on_invalid_exclude_pattern() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an invalid exclude pattern must exit 2: {}",
+        stderr_of(&output)
+    );
 }
 
 #[cfg(unix)]
@@ -1143,12 +1432,20 @@ fn test_exit_code_2_on_write_permission_error() {
     perms.set_mode(0o644);
     fs::set_permissions(&file, perms).unwrap();
 
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a write permission error must exit 2: {}",
+        stderr_of(&output)
+    );
 
     let stderr = stderr_of(&output);
     // The mode-bit guard's own message: for a non-root user the open-for-write probe rejects a
     // 0444 file too, so a generic write-error match would pass with this guard removed.
-    assert!(stderr.contains("read-only file"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("read-only file"),
+        "a read-only file must be rejected by the mode-bit guard: {stderr}"
+    );
 }
 
 // issue #100: a 0644 file the process still cannot write. A second uid is unavailable, so macOS
@@ -1165,12 +1462,16 @@ fn test_issue_100() {
     let mut perms = fs::metadata(&file).unwrap().permissions();
     perms.set_mode(0o644);
     fs::set_permissions(&file, perms).unwrap();
-    assert!(Command::new("chflags")
-        .arg("uchg")
-        .arg(&file)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        Command::new("chflags")
+            .arg("uchg")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success(),
+        "chflags uchg must succeed on {}",
+        file.display()
+    );
     // Clears the immutable flag on drop even if a later assertion panics,
     // so a failure here doesn't leave an undeletable file behind for
     // TempDir's own Drop to fail on.
@@ -1187,7 +1488,8 @@ fn test_issue_100() {
     assert_eq!(
         output.status.code(),
         Some(2),
-        "mode bits alone (0644) must not be trusted as proof of writability"
+        "mode bits alone (0644) must not be trusted as proof of writability: {}",
+        stderr_of(&output)
     );
     let stderr = stderr_of(&output);
     assert!(
@@ -1211,8 +1513,16 @@ fn test_exclude_pattern_skips_matching_files() {
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
+    assert_eq!(
+        fs::read_to_string(&file1).unwrap(),
+        "hello\n",
+        "a file not matching the exclude must be fixed"
+    );
+    assert_eq!(
+        fs::read_to_string(&file2).unwrap(),
+        "world",
+        "*.min.js must keep the matching file untouched"
+    );
 }
 
 #[test]
@@ -1232,8 +1542,16 @@ fn test_exclude_directory_pattern() {
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
+    assert_eq!(
+        fs::read_to_string(&file1).unwrap(),
+        "hello\n",
+        "a file outside vendor/ must be fixed"
+    );
+    assert_eq!(
+        fs::read_to_string(&file2).unwrap(),
+        "world",
+        "vendor/ must keep its files untouched"
+    );
 }
 
 #[test]
@@ -1259,8 +1577,16 @@ exclude = ["*.log"]
         .output()
         .unwrap();
 
-    assert_eq!(fs::read_to_string(&file1).unwrap(), "hello\n");
-    assert_eq!(fs::read_to_string(&file2).unwrap(), "world");
+    assert_eq!(
+        fs::read_to_string(&file1).unwrap(),
+        "hello\n",
+        "a file not matching the config exclude must be fixed"
+    );
+    assert_eq!(
+        fs::read_to_string(&file2).unwrap(),
+        "world",
+        "the config exclude *.log must keep the log untouched"
+    );
 }
 
 #[test]
@@ -1279,12 +1605,13 @@ fn test_exclude_applies_to_explicit_relative_file() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "stderr: {:?}",
+        "the run with an exclude pattern must exit 0: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("main.txt")).unwrap(),
-        "hello\n"
+        "hello\n",
+        "an explicit file outside the excluded directory must be fixed"
     );
     assert_eq!(
         fs::read_to_string(dir.path().join("vendor/lib.txt")).unwrap(),
@@ -1309,7 +1636,7 @@ fn test_dot_prefix_of_explicit_file_is_not_matched_by_exclude() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "stderr: {:?}",
+        "the run with an exclude pattern must exit 0: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1349,11 +1676,19 @@ fn test_config_exclude_applies_to_explicit_absolute_file() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "stderr: {:?}",
+        "the run with an exclude pattern must exit 0: {:?}",
         stderr_of(&output)
     );
-    assert_eq!(fs::read_to_string(&excluded).unwrap(), "world");
-    assert_eq!(fs::read_to_string(&not_anchored).unwrap(), "hello\n");
+    assert_eq!(
+        fs::read_to_string(&excluded).unwrap(),
+        "world",
+        "the anchored tests/fixtures/ exclude must keep this file untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(&not_anchored).unwrap(),
+        "hello\n",
+        "an exclude anchored at the root must not match the nested path"
+    );
 }
 
 #[test]
@@ -1373,7 +1708,7 @@ fn test_issue_273_file_outside_cwd_is_scanned_despite_matching_directory_name() 
     assert_eq!(
         output.status.code(),
         Some(0),
-        "stderr: {:?}",
+        "the run with an exclude pattern must exit 0: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1402,7 +1737,7 @@ fn test_file_behind_symlinked_directory_leaving_cwd_stays_excluded() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "stderr: {:?}",
+        "the run with an exclude pattern must exit 0: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
