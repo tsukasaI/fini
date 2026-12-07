@@ -52,7 +52,7 @@ fn walk_paths_from(
     let mut excluded_arguments: Vec<PathBuf> = vec![];
     let mut seen_excluded: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut canonical_parent_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let mut canonical_parent_cache = CanonicalParentCache::default();
 
     let user_patterns: Vec<&str> = exclude_patterns.iter().map(String::as_str).collect();
     let argument_excludes = build_excludes(&user_patterns)?;
@@ -126,14 +126,14 @@ fn walk_paths_from(
         // Known gap: a .ignore file (as opposed to .gitignore) is not consulted, so a tracked
         // file it excludes is still rescued.
         if root.is_dir() {
-            rescue_tracked_files(
+            let rescued = rescue_tracked_files(
                 root,
                 hidden,
                 &excludes,
                 &mut seen,
                 &mut canonical_parent_cache,
-                &mut all_files,
             );
+            all_files.extend(rescued.into_iter().map(Ok));
         }
     }
 
@@ -157,7 +157,7 @@ fn collect_walk_entries(
     builder: &WalkBuilder,
     excludes: &AnchoredExcludes,
     seen: &mut HashSet<PathBuf>,
-    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut CanonicalParentCache,
     all_files: &mut Vec<io::Result<PathBuf>>,
 ) {
     for entry in builder.build() {
@@ -217,7 +217,7 @@ fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
 fn cwd_relative(
     argument: &Path,
     canonical_cwd: &Path,
-    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut CanonicalParentCache,
 ) -> Option<PathBuf> {
     canonical_location(argument, canonical_parent_cache)?
         .strip_prefix(canonical_cwd)
@@ -228,7 +228,7 @@ fn cwd_relative(
 
 fn canonical_location(
     argument: &Path,
-    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    canonical_parent_cache: &mut CanonicalParentCache,
 ) -> Option<PathBuf> {
     if argument.file_name().is_some() {
         Some(dedup_key(argument, canonical_parent_cache))
@@ -337,9 +337,9 @@ fn rescue_tracked_files(
     hidden: Hidden,
     excludes: &AnchoredExcludes,
     seen: &mut HashSet<PathBuf>,
-    canonical_parent_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
-    all_files: &mut Vec<io::Result<PathBuf>>,
-) {
+    canonical_parent_cache: &mut CanonicalParentCache,
+) -> Vec<PathBuf> {
+    let mut rescued: Vec<PathBuf> = vec![];
     for relative in git_tracked_files_relative(root) {
         // A hand-crafted .git/index (git validates paths on add, not on read) can hold an
         // absolute path or "..": root.join() on an absolute path discards root, so reject
@@ -372,9 +372,10 @@ fn rescue_tracked_files(
         let is_file = fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_file());
         if is_file {
             seen.insert(key);
-            all_files.push(Ok(absolute));
+            rescued.push(absolute);
         }
     }
+    rescued
 }
 
 // The primary walk prunes an excluded directory before testing any
@@ -491,20 +492,28 @@ fn bytes_to_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+#[derive(Default)]
+struct CanonicalParentCache(HashMap<PathBuf, Option<PathBuf>>);
+
+impl CanonicalParentCache {
+    fn canonical_parent(&mut self, parent: &Path) -> Option<&Path> {
+        self.0
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| parent.canonicalize().ok())
+            .as_deref()
+    }
+}
+
 // Not a full canonicalize(): that resolves a symlink to its target, and one of the two would be
 // dropped as a duplicate. Falls back to the literal path when the parent can't be canonicalized:
 // the worst case is a duplicate, never a dropped file. Known limitation: on a case-insensitive
 // filesystem A.rs and a.rs are not deduped.
-fn dedup_key(path: &Path, cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> PathBuf {
+fn dedup_key(path: &Path, cache: &mut CanonicalParentCache) -> PathBuf {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let canonical_parent = cache
-        .entry(parent.to_path_buf())
-        .or_insert_with(|| parent.canonicalize().ok())
-        .as_deref();
-    match canonical_parent {
+    match cache.canonical_parent(parent) {
         Some(canonical_parent) => match path.file_name() {
             Some(name) => canonical_parent.join(name),
             None => canonical_parent.to_path_buf(),
@@ -616,7 +625,7 @@ mod tests {
 
     #[test]
     fn test_dedup_key_falls_back_to_literal_path_when_parent_missing() {
-        let mut cache = HashMap::new();
+        let mut cache = CanonicalParentCache::default();
         let path = Path::new("/definitely/nonexistent/dir/f.txt");
         assert_eq!(
             dedup_key(path, &mut cache),
