@@ -1,5 +1,7 @@
 use std::process::ExitCode;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub enum Exit {
     Success,
     Problems,

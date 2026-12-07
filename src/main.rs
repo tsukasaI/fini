@@ -207,7 +207,7 @@ fn handle_init() -> ExitCode {
     match generate_init_file(Path::new("")) {
         Ok(path) => {
             println!("Created {}", safe_path_display(&path));
-            ExitCode::SUCCESS
+            Exit::Success.into()
         }
         Err(e) => {
             eprintln!("Error: {e}");

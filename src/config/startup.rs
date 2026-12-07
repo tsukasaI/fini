@@ -38,7 +38,7 @@ pub fn load_configuration(
                 return Ok(None);
             };
             // Only discovered paths are skipped, not --config, which the user chose. Warned even
-            // under --quiet, like the config warnings in main().
+            // under --quiet, like warn_config_downgrades.
             for skipped in &discovery.skipped {
                 eprintln!(
                     "Warning: ignoring {}: not a regular file (a symlink?); pass it with --config to use it",

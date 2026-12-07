@@ -8,6 +8,7 @@ use crate::output::{
 };
 use crate::read_gate::{read_gated, SkipReason};
 
+#[derive(Debug, Default, Clone, Copy)]
 pub struct StdinOptions {
     pub check: bool,
     pub quiet: bool,

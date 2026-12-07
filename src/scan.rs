@@ -60,7 +60,6 @@ impl RunResult {
         self.errors > 0
     }
 
-    #[must_use]
     pub fn exit(&self, check_only: bool) -> Exit {
         if self.has_errors() {
             Exit::Error
