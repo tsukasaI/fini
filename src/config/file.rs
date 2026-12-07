@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::toml_schema::FiniToml;
+use super::fini_toml::FiniToml;
 
 #[derive(Debug)]
 pub enum ConfigError {

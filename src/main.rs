@@ -12,19 +12,7 @@ use fini::{
     OutputContext, OutputMode, SkipReason, DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 
-// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
-// of surfacing as an io::Error (issue #98). Must run before any threads exist.
-#[cfg(unix)]
-fn reset_sigpipe_to_default() {
-    // SAFETY: signal() with SIG_DFL/SIG_IGN sets a disposition, not a
-    // handler pointer, so there's no memory-safety precondition to violate.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-#[cfg(not(unix))]
-fn reset_sigpipe_to_default() {}
+mod sigpipe;
 
 #[derive(Parser)]
 #[command(name = "fini")]
@@ -134,7 +122,7 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
-    reset_sigpipe_to_default();
+    sigpipe::reset_sigpipe_to_default();
 
     let cli = Cli::parse();
 
