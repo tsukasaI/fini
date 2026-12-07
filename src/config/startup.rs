@@ -1,10 +1,11 @@
+use std::fmt;
 use std::path::Path;
 
 use crate::normalize::{NormalizeConfig, DEFAULT_MAX_FILE_SIZE};
 use crate::output::{escape_line_breaks, safe_path_display};
 
 use super::editorconfig::{check_editorconfig_conflicts, find_editorconfig, parse_editorconfig};
-use super::file::{find_config_file, load_config};
+use super::file::{find_config_file, load_config, ConfigError};
 use super::fini_toml::FiniToml;
 use super::merge::CliNormalizeOptions;
 
@@ -27,14 +28,38 @@ pub fn warn_config_downgrades(normalize: &NormalizeConfig, cli: &CliNormalizeOpt
     }
 }
 
+pub struct LoadConfigurationError {
+    path: String,
+    source: ConfigError,
+}
+
+impl fmt::Display for LoadConfigurationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.source)
+    }
+}
+
+impl fmt::Debug for LoadConfigurationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for LoadConfigurationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 pub fn load_configuration(
     explicit_path: Option<&Path>,
+    cwd: Option<&Path>,
     quiet: bool,
-) -> Result<Option<FiniToml>, String> {
+) -> Result<Option<FiniToml>, LoadConfigurationError> {
     let p = match explicit_path {
         Some(explicit) => explicit.to_path_buf(),
         None => {
-            let Some(discovery) = std::env::current_dir().ok().map(|d| find_config_file(&d)) else {
+            let Some(discovery) = cwd.map(find_config_file) else {
                 return Ok(None);
             };
             // Only discovered paths are skipped, not --config, which the user chose. Warned even
@@ -59,15 +84,15 @@ pub fn load_configuration(
             }
             Ok(Some(config))
         }
-        Err(e) => Err(format!("{}: {e}", safe_path_display(&p))),
+        Err(source) => Err(LoadConfigurationError {
+            path: safe_path_display(&p),
+            source,
+        }),
     }
 }
 
-pub fn check_editorconfig_warnings() {
-    if let Some(editorconfig_path) = std::env::current_dir()
-        .ok()
-        .and_then(|d| find_editorconfig(&d))
-    {
+pub fn check_editorconfig_warnings(cwd: Option<&Path>) {
+    if let Some(editorconfig_path) = cwd.and_then(find_editorconfig) {
         if let Ok(settings) = parse_editorconfig(&editorconfig_path) {
             for warning in check_editorconfig_conflicts(&settings) {
                 // The warning quotes a value from `.editorconfig`, which the

@@ -100,6 +100,7 @@ pub fn generate_init_file(dir: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FiniToml;
     use tempfile::TempDir;
 
     #[test]
@@ -148,42 +149,45 @@ mod tests {
 
     #[test]
     fn test_template_is_valid_toml() {
-        let parsed: Result<super::super::fini_toml::FiniToml, _> =
-            toml::from_str(FINI_TOML_TEMPLATE);
+        let parsed: Result<FiniToml, _> = toml::from_str(FINI_TOML_TEMPLATE);
         assert!(parsed.is_ok());
     }
 
     // issue #82
     #[test]
     fn test_template_fully_uncommented_is_valid_toml() {
+        fn is_key_line(trimmed: &str) -> bool {
+            let Some(rest) = trimmed.strip_prefix("# ") else {
+                return false;
+            };
+            let Some((key, _)) = rest.split_once(" = ") else {
+                return false;
+            };
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+
         let mut in_array = false;
-        let uncommented: String = FINI_TOML_TEMPLATE
-            .lines()
-            .map(|line| {
-                let trimmed = line.trim_start();
-                let is_key_line = trimmed.strip_prefix("# ").is_some_and(|rest| {
-                    rest.split_once(" = ").is_some_and(|(key, _)| {
-                        !key.is_empty()
-                            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    })
-                });
-                let is_array_elem_line = in_array && trimmed.strip_prefix("# ").is_some();
+        let mut lines: Vec<String> = Vec::new();
+        for line in FINI_TOML_TEMPLATE.lines() {
+            let trimmed = line.trim_start();
+            let key_line = is_key_line(trimmed);
+            let is_array_elem_line = in_array && trimmed.strip_prefix("# ").is_some();
 
-                if is_key_line || is_array_elem_line {
-                    let uncommented_line = line.replacen("# ", "", 1);
-                    if is_key_line && uncommented_line.trim_end().ends_with('[') {
-                        in_array = true;
-                    } else if in_array && uncommented_line.trim_end().ends_with(']') {
-                        in_array = false;
-                    }
-                    return uncommented_line;
+            if key_line || is_array_elem_line {
+                let uncommented_line = line.replacen("# ", "", 1);
+                if key_line && uncommented_line.trim_end().ends_with('[') {
+                    in_array = true;
+                } else if in_array && uncommented_line.trim_end().ends_with(']') {
+                    in_array = false;
                 }
-                line.to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+                lines.push(uncommented_line);
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        let uncommented = lines.join("\n");
 
-        let parsed: Result<super::super::fini_toml::FiniToml, _> = toml::from_str(&uncommented);
+        let parsed: Result<FiniToml, _> = toml::from_str(&uncommented);
         let config = parsed.unwrap_or_else(|err| {
             panic!("uncommented template failed to parse: {err:?}\n---\n{uncommented}")
         });

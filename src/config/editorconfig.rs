@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 const MAX_EDITORCONFIG_SIZE: u64 = 1024 * 1024;
@@ -19,6 +19,8 @@ pub fn find_editorconfig(start_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
+    use std::io::Read;
+
     let file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -37,6 +39,10 @@ pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
     }
     let content =
         String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(parse_editorconfig_str(&content))
+}
+
+fn parse_editorconfig_str(content: &str) -> EditorConfigSettings {
     let mut settings = EditorConfigSettings::default();
     let mut in_global_section = false;
 
@@ -75,20 +81,22 @@ pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
         }
     }
 
-    Ok(settings)
+    settings
 }
 
 pub fn check_editorconfig_conflicts(settings: &EditorConfigSettings) -> Vec<String> {
     let mut warnings = Vec::new();
 
     if settings.trim_trailing_whitespace == Some(false) {
-        warnings
-            .push("editorconfig has trim_trailing_whitespace=false, but fini always trims".into());
+        warnings.push(String::from(
+            "editorconfig has trim_trailing_whitespace=false, but fini always trims",
+        ));
     }
 
     if settings.insert_final_newline == Some(false) {
-        warnings
-            .push("editorconfig has insert_final_newline=false, but fini always inserts".into());
+        warnings.push(String::from(
+            "editorconfig has insert_final_newline=false, but fini always inserts",
+        ));
     }
 
     if let Some(eol) = &settings.end_of_line {
