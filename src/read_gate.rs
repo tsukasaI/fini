@@ -92,13 +92,19 @@ mod tests {
     #[test]
     fn test_detect_binary_with_null_byte() {
         let content = b"hello\x00world";
-        assert!(is_binary(content));
+        assert!(
+            is_binary(content),
+            "a null byte must mark content as binary"
+        );
     }
 
     #[test]
     fn test_non_binary_text() {
         let content = b"hello world\nthis is text";
-        assert!(!is_binary(content));
+        assert!(
+            !is_binary(content),
+            "content without a null byte must be text"
+        );
     }
 
     #[test]
@@ -106,7 +112,10 @@ mod tests {
         let mut content = vec![b'a'; 8000];
         content.push(0);
         content.extend(vec![b'b'; 1000]);
-        assert!(is_binary(&content));
+        assert!(
+            is_binary(&content),
+            "a null byte at offset 8000 is inside the 8192-byte window"
+        );
     }
 
     #[test]
@@ -114,12 +123,15 @@ mod tests {
         let mut content = vec![b'a'; 9000];
         content.push(0);
         content.extend(vec![b'b'; 1000]);
-        assert!(!is_binary(&content));
+        assert!(
+            !is_binary(&content),
+            "a null byte at offset 9000 is past the 8192-byte window"
+        );
     }
 
     #[test]
     fn test_empty_content_not_binary() {
         let content: &[u8] = b"";
-        assert!(!is_binary(content));
+        assert!(!is_binary(content), "empty content has no null byte");
     }
 }

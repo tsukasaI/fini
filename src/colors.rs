@@ -91,21 +91,18 @@ mod tests {
             color_decision(ColorChoice::Auto, Some(OsStr::new("")), true),
             "NO_COLOR set but empty must not disable color, per the no-color.org spec"
         );
-        assert!(!color_decision(
-            ColorChoice::Auto,
-            Some(OsStr::new("1")),
-            true
-        ));
-        assert!(!color_decision(
-            ColorChoice::Auto,
-            Some(OsStr::new("0")),
-            true
-        ));
+        assert!(
+            !color_decision(ColorChoice::Auto, Some(OsStr::new("1")), true),
+            "NO_COLOR=1 must disable color in auto mode"
+        );
+        assert!(
+            !color_decision(ColorChoice::Auto, Some(OsStr::new("0")), true),
+            "any non-empty NO_COLOR, including 0, must disable color in auto mode"
+        );
 
-        assert!(color_decision(
-            ColorChoice::Always,
-            Some(OsStr::new("1")),
-            false
-        ));
+        assert!(
+            color_decision(ColorChoice::Always, Some(OsStr::new("1")), false),
+            "--color=always must override NO_COLOR and a non-tty stream"
+        );
     }
 }

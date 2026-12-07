@@ -361,19 +361,21 @@ mod tests {
     #[test]
     fn test_fix_kind_hint_source_message() {
         let mut source = FixKindHintSource::default();
-        assert_eq!(source.message(), None);
+        assert_eq!(source.message(), None, "no noted file must yield no hint");
 
         source.note(Path::new("a.txt"));
         assert_eq!(
             source.message().unwrap(),
-            format!("{FIX_KIND_IGNORE_HINT} (in a.txt)")
+            format!("{FIX_KIND_IGNORE_HINT} (in a.txt)"),
+            "one noted file must be named in the hint"
         );
 
         source.note(Path::new("b.txt"));
         source.note(Path::new("c.txt"));
         assert_eq!(
             source.message().unwrap(),
-            format!("{FIX_KIND_IGNORE_HINT} (in a.txt and 2 more)")
+            format!("{FIX_KIND_IGNORE_HINT} (in a.txt and 2 more)"),
+            "further files must collapse into an 'and N more' count"
         );
     }
 }
