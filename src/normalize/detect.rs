@@ -1,8 +1,10 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use regex::Captures;
 use regex::Regex;
 
+use super::fix::BOM;
 use super::{Problem, ProblemKind};
 
 const DEBUG_PATTERNS: &[&str] = &[
@@ -26,15 +28,17 @@ struct SecretPattern {
     hint: &'static str,
 }
 
+fn compile_pattern(source: &str) -> Regex {
+    Regex::new(source).expect("constant regex compiles")
+}
+
 const PRIVATE_KEY_HINT: &str = "private key";
 
-static PRIVATE_KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"-----BEGIN\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----").unwrap()
-});
+static PRIVATE_KEY_BEGIN: LazyLock<Regex> =
+    LazyLock::new(|| compile_pattern(r"-----BEGIN\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----"));
 
-static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"-----END\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----").unwrap()
-});
+static PRIVATE_KEY_END: LazyLock<Regex> =
+    LazyLock::new(|| compile_pattern(r"-----END\s+([A-Z0-9]+\s+)*PRIVATE\s+KEY(\s+BLOCK)?-----"));
 
 // The last marker on the line decides: BEGIN ... END on one line (a JSON string) leaves no
 // block open, END ... BEGIN (two key files joined without a newline) opens the next.
@@ -55,21 +59,19 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             hint: PRIVATE_KEY_HINT,
         },
         SecretPattern {
-            regex: Regex::new(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b").unwrap(),
+            regex: compile_pattern(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"),
             hint: "AWS access key",
         },
         SecretPattern {
-            regex: Regex::new(
+            regex: compile_pattern(
                 r#"(?i)(aws[_-]?)?secret[_-]?access[_-]?key\s*[=:]\s*["'][a-zA-Z0-9/+]{20,}["']"#,
-            )
-            .unwrap(),
+            ),
             hint: "AWS secret key",
         },
         SecretPattern {
-            regex: Regex::new(
+            regex: compile_pattern(
                 r#"(?i)(?<key>password|passwd|secret[_-]?key|api[_-]?key|auth[_-]?token|access[_-]?token)["']?\s*[=:]\s*["'](?<value>[a-zA-Z0-9_\-/+@#$%^&*!~.=]{8,})["']"#,
-            )
-            .unwrap(),
+            ),
             hint: "hardcoded secret",
         },
         SecretPattern {
@@ -77,26 +79,25 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             // flags ordinary code and schemas. The key word must end the name:
             // PASSWORD_RESET_URL, API_KEY_FILE hold URLs and paths. R: diffs mask the raw
             // original, where a lone \r is not a line break for plain m.
-            regex: Regex::new(
+            regex: compile_pattern(
                 r#"(?mR)^\s*(export\s+)?[A-Z0-9_]*(?<key>PASSWORD|PASSWD|SECRET_KEY|API_KEY|AUTH_TOKEN|ACCESS_TOKEN)=(?<value>[^\s"'$<{(\[][^\s]{7,})\s*$"#,
-            )
-            .unwrap(),
+            ),
             hint: "hardcoded secret",
         },
         SecretPattern {
-            regex: Regex::new(r"(?i)bearer\s+[a-zA-Z0-9_\-\.]{20,}").unwrap(),
+            regex: compile_pattern(r"(?i)bearer\s+[a-zA-Z0-9_\-\.]{20,}"),
             hint: "bearer token",
         },
         SecretPattern {
-            regex: Regex::new(r"gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[a-zA-Z0-9_]{22,}").unwrap(),
+            regex: compile_pattern(r"gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[a-zA-Z0-9_]{22,}"),
             hint: "GitHub token",
         },
         SecretPattern {
-            regex: Regex::new(r"xox[baprs]-[a-zA-Z0-9\-]{10,}").unwrap(),
+            regex: compile_pattern(r"xox[baprs]-[a-zA-Z0-9\-]{10,}"),
             hint: "Slack token",
         },
         SecretPattern {
-            regex: Regex::new(r"sk_(live|test)_[a-zA-Z0-9]{20,}").unwrap(),
+            regex: compile_pattern(r"sk_(live|test)_[a-zA-Z0-9]{20,}"),
             hint: "Stripe API key",
         },
     ]
@@ -132,13 +133,18 @@ fn is_valid_marker(line: &str, marker: &str) -> bool {
             // Not the previous byte: in `método` it is the tail of `é`, which
             // is not ASCII but is a letter. `i` starts an ASCII match, so
             // it is a char boundary.
-            && !line[..i]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && !ends_with_word_char(&line[..i])
     })
 }
 
+fn ends_with_word_char(prefix: &str) -> bool {
+    prefix
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+#[must_use]
 pub(super) fn detect_todo_and_fixme_comments(
     content: &str,
     line_map: &[usize],
@@ -153,10 +159,12 @@ pub(super) fn detect_todo_and_fixme_comments(
         // Not the raw line alone: an invisible character (e.g. the ZWJ/ZWNJ/
         // LRM/RLM the fixer keeps) inside or right after a marker would hide
         // it (issue #277).
-        let stripped = strip_mask_ignorable(line);
+        let stripped = stripped_if_changed(line);
         let has_marker = |marker: &str| {
             is_valid_marker(line, marker)
-                || matches!(&stripped, Cow::Owned(s) if is_valid_marker(s, marker))
+                || stripped
+                    .as_deref()
+                    .is_some_and(|s| is_valid_marker(s, marker))
         };
         if has_marker("TODO") {
             todos.push(Problem {
@@ -180,41 +188,45 @@ fn contains_word_boundary(line: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
-    line.match_indices(pattern).any(|(i, _)| {
-        !line[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
+    line.match_indices(pattern)
+        .any(|(i, _)| !ends_with_word_char(&line[..i]))
 }
 
+fn first_debug_pattern(line: &str, extra: &[&'static str]) -> Option<&'static str> {
+    let stripped = stripped_if_changed(line);
+    DEBUG_PATTERNS
+        .iter()
+        .chain(extra.iter())
+        .find(|p| {
+            contains_word_boundary(line, p)
+                || stripped
+                    .as_deref()
+                    .is_some_and(|s| contains_word_boundary(s, p))
+        })
+        .copied()
+}
+
+#[must_use]
 pub(super) fn detect_debug_code(
     content: &str,
     strict_mode: bool,
     line_map: &[usize],
 ) -> Vec<Problem> {
     let extra: &[&str] = if strict_mode { STRICT_DEBUG_EXTRA } else { &[] };
+    let mut problems = Vec::new();
 
-    content
-        .lines()
-        .enumerate()
-        .filter_map(|(line_idx, line)| {
-            let stripped = strip_mask_ignorable(line);
-            DEBUG_PATTERNS
-                .iter()
-                .chain(extra.iter())
-                .find(|p| {
-                    contains_word_boundary(line, p)
-                        || matches!(&stripped, Cow::Owned(s) if contains_word_boundary(s, p))
-                })
-                .map(|pattern| Problem {
-                    line: line_map[line_idx],
-                    kind: ProblemKind::DebugCode {
-                        pattern: pattern.trim_end_matches('('),
-                    },
-                })
-        })
-        .collect()
+    for (line_idx, line) in content.lines().enumerate() {
+        if let Some(pattern) = first_debug_pattern(line, extra) {
+            problems.push(Problem {
+                line: line_map[line_idx],
+                kind: ProblemKind::DebugCode {
+                    pattern: pattern.trim_end_matches('('),
+                },
+            });
+        }
+    }
+
+    problems
 }
 
 // Judged on the matched text, not the line: a skip marker anywhere on the line
@@ -234,7 +246,7 @@ const PLACEHOLDER_WORDS: &[&str] = &[
 
 // Token-shaped patterns have no key/value groups and are never excused (the documented
 // AKIAIOSFODNN7EXAMPLE must still be reported).
-fn is_placeholder_value(caps: &regex::Captures<'_>) -> bool {
+fn is_placeholder_value(caps: &Captures<'_>) -> bool {
     let (Some(key), Some(value)) = (caps.name("key"), caps.name("value")) else {
         return false;
     };
@@ -252,35 +264,38 @@ fn is_placeholder_value(caps: &regex::Captures<'_>) -> bool {
         || squash(&value) == squash(key.as_str())
 }
 
-pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<Problem> {
-    let patterns = &*SECRET_PATTERNS;
+fn first_reportable_secret(line: &str) -> Option<&'static str> {
+    // Same raw + stripped match as `mask_secret_lines`, so
+    // `--keep-zero-width` can't hide a split secret from the check
+    // while the diff masks it.
+    let stripped = stripped_if_changed(line);
+    SECRET_PATTERNS.iter().find_map(|pattern| {
+        // captures_iter (not captures): a skipped placeholder match must not hide a
+        // later real secret matching the same pattern on the same line.
+        let reportable = |text: &str| {
+            pattern
+                .regex
+                .captures_iter(text)
+                .any(|caps| !skip_pattern_within_match(&caps[0]) && !is_placeholder_value(&caps))
+        };
+        (reportable(line) || stripped.as_deref().is_some_and(reportable)).then_some(pattern.hint)
+    })
+}
 
-    content
-        .lines()
-        .enumerate()
-        .filter_map(|(line_idx, line)| {
-            // Same raw + stripped match as `mask_secret_lines`, so
-            // `--keep-zero-width` can't hide a split secret from the check
-            // while the diff masks it.
-            let stripped = match strip_mask_ignorable(line) {
-                Cow::Owned(s) => Some(s),
-                Cow::Borrowed(_) => None,
-            };
-            patterns.iter().find_map(|pattern| {
-                // captures_iter (not captures): a skipped placeholder match must not hide a
-                // later real secret matching the same pattern on the same line.
-                let reportable = |text: &str| {
-                    pattern.regex.captures_iter(text).any(|caps| {
-                        !skip_pattern_within_match(&caps[0]) && !is_placeholder_value(&caps)
-                    })
-                };
-                (reportable(line) || stripped.as_deref().is_some_and(reportable)).then(|| Problem {
-                    line: line_map[line_idx],
-                    kind: ProblemKind::SecretPattern { hint: pattern.hint },
-                })
-            })
-        })
-        .collect()
+#[must_use]
+pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+
+    for (line_idx, line) in content.lines().enumerate() {
+        if let Some(hint) = first_reportable_secret(line) {
+            problems.push(Problem {
+                line: line_map[line_idx],
+                kind: ProblemKind::SecretPattern { hint },
+            });
+        }
+    }
+
+    problems
 }
 
 // Not the marks LRM/RLM/ALM (U+200E, U+200F, U+061C): they only place neutral punctuation and
@@ -289,6 +304,7 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+#[must_use]
 pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Problem> {
     content
         .lines()
@@ -325,11 +341,19 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
     }
 }
 
+fn stripped_if_changed(text: &str) -> Option<String> {
+    match strip_mask_ignorable(text) {
+        Cow::Owned(s) => Some(s),
+        Cow::Borrowed(_) => None,
+    }
+}
+
 // Ignores SECRET_SKIP_PATTERNS and placeholder values: they only decide whether a match is
 // reported, never whether a diff shows raw secret-shaped text (#77). Invisible characters are
 // stripped regardless of --keep-zero-width. A private key is masked as a block, BEGIN through
 // END, since only the BEGIN line matches a pattern; with no END it runs to the end of the
 // content (over-masks rather than leaks).
+#[must_use]
 pub(crate) fn mask_secret_lines(content: &str) -> String {
     let patterns = &*SECRET_PATTERNS;
     let mut out = String::with_capacity(content.len());
@@ -337,10 +361,7 @@ pub(crate) fn mask_secret_lines(content: &str) -> String {
 
     for line in content.split_inclusive('\n') {
         let text = line.strip_suffix('\n').unwrap_or(line);
-        let stripped = match strip_mask_ignorable(text) {
-            Cow::Owned(s) => Some(s),
-            Cow::Borrowed(_) => None,
-        };
+        let stripped = stripped_if_changed(text);
         let matches = |regex: &Regex| {
             regex.is_match(text) || stripped.as_deref().is_some_and(|s| regex.is_match(s))
         };
@@ -378,35 +399,50 @@ pub(crate) fn mask_secret_lines(content: &str) -> String {
     out
 }
 
+#[must_use]
 pub(super) fn check_line_length(
     content: &str,
     max_length: usize,
     line_map: &[usize],
 ) -> Vec<Problem> {
-    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
-    content
-        .lines()
-        .enumerate()
-        .filter_map(|(line_idx, line)| {
-            if line.len() <= max_length {
-                return None;
-            }
-            let length = line.chars().count();
-            (length > max_length).then_some(Problem {
+    let content = content.strip_prefix(BOM).unwrap_or(content);
+    let mut problems = Vec::new();
+
+    for (line_idx, line) in content.lines().enumerate() {
+        if line.len() <= max_length {
+            continue;
+        }
+        let length = line.chars().count();
+        if length > max_length {
+            problems.push(Problem {
                 line: line_map[line_idx],
                 kind: ProblemKind::LongLine {
                     length,
                     limit: max_length,
                 },
-            })
-        })
-        .collect()
+            });
+        }
+    }
+
+    problems
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::normalize::identity_line_map;
+
+    fn todo_and_fixme(content: &str) -> (Vec<Problem>, Vec<Problem>) {
+        detect_todo_and_fixme_comments(content, &identity_line_map(content))
+    }
+
+    fn debug_problems(content: &str, strict: bool) -> Vec<Problem> {
+        detect_debug_code(content, strict, &identity_line_map(content))
+    }
+
+    fn secret_problems(content: &str) -> Vec<Problem> {
+        detect_secret_patterns(content, &identity_line_map(content))
+    }
 
     #[test]
     fn debug_patterns_are_non_empty() {
@@ -420,7 +456,7 @@ mod tests {
     #[test]
     fn test_todo_basic() {
         let content = "// TODO: fix this\n";
-        let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, _) = todo_and_fixme(content);
         assert_eq!(todos.len(), 1);
         assert_eq!(todos[0].line, 1);
     }
@@ -428,42 +464,28 @@ mod tests {
     #[test]
     fn test_todo_case_insensitive() {
         let content = "// todo: fix\n";
-        assert_eq!(
-            detect_todo_and_fixme_comments(content, &identity_line_map(content))
-                .0
-                .len(),
-            1
-        );
+        assert_eq!(todo_and_fixme(content).0.len(), 1);
         let content = "// Todo fix\n";
-        assert_eq!(
-            detect_todo_and_fixme_comments(content, &identity_line_map(content))
-                .0
-                .len(),
-            1
-        );
+        assert_eq!(todo_and_fixme(content).0.len(), 1);
     }
 
     #[test]
     fn test_todo_requires_word_boundary() {
         let content = "use todoist;\n";
-        assert!(
-            detect_todo_and_fixme_comments(content, &identity_line_map(content))
-                .0
-                .is_empty()
-        );
+        assert!(todo_and_fixme(content).0.is_empty());
     }
 
     #[test]
     fn test_fixme_detected() {
         let content = "# FIXME: broken\n";
-        let (_, fixmes) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (_, fixmes) = todo_and_fixme(content);
         assert_eq!(fixmes.len(), 1);
     }
 
     #[test]
     fn test_todo_and_fixme_single_pass_separates_kinds() {
         let content = "// TODO: first\n// FIXME: second\n// TODO: third\n";
-        let (todos, fixmes) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, fixmes) = todo_and_fixme(content);
         assert_eq!(todos.iter().map(|p| p.line).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(fixmes.iter().map(|p| p.line).collect::<Vec<_>>(), [2]);
     }
@@ -471,25 +493,24 @@ mod tests {
     #[test]
     fn test_issue_95_directive_kind_list_not_detected_as_marker() {
         let content = "// fini:ignore-next-line todo\n";
-        let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, _) = todo_and_fixme(content);
         assert!(todos.is_empty());
 
         let content = "// TODO: x fini:ignore todo\n";
-        let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, _) = todo_and_fixme(content);
         assert_eq!(todos.len(), 1);
     }
 
     #[test]
     fn test_issue_277_marker_split_by_invisible_character() {
         for content in ["// TO\u{200D}DO: remove\n", "// TODO\u{200C}: remove\n"] {
-            let (todos, fixmes) =
-                detect_todo_and_fixme_comments(content, &identity_line_map(content));
+            let (todos, fixmes) = todo_and_fixme(content);
             assert_eq!(todos.len(), 1, "TODO not found in {content:?}");
             assert!(fixmes.is_empty(), "unexpected FIXME in {content:?}");
         }
 
         let content = "# FIX\u{200E}ME later\n";
-        let (todos, fixmes) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, fixmes) = todo_and_fixme(content);
         assert!(todos.is_empty());
         assert_eq!(fixmes.len(), 1);
     }
@@ -497,7 +518,7 @@ mod tests {
     #[test]
     fn test_issue_277_directive_kind_list_stays_unscanned_when_split() {
         let content = "// fini:ignore-next-line to\u{200D}do\n";
-        let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, _) = todo_and_fixme(content);
         assert!(
             todos.is_empty(),
             "kind-list text is not code, with or without invisible characters"
@@ -510,7 +531,7 @@ mod tests {
             "// fini:ig\u{200D}nore to\u{200D}do\n",
             "// TO\u{200D}DO: x fini:ig\u{200D}nore\n",
         ] {
-            let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+            let (todos, _) = todo_and_fixme(content);
             assert_eq!(todos.len(), 1, "TODO not reported in {content:?}");
         }
     }
@@ -518,18 +539,15 @@ mod tests {
     #[test]
     fn test_issue_277_marker_followed_by_right_to_left_mark() {
         let content = "# FIXME\u{200F}: later\n";
-        let (_, fixmes) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (_, fixmes) = todo_and_fixme(content);
         assert_eq!(fixmes.len(), 1);
     }
 
     #[test]
     fn test_issue_277_strict_debug_pattern_split_by_invisible_character() {
         let content = "console\u{200C}.error(token);\n";
-        assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
-        assert_eq!(
-            detect_debug_code(content, true, &identity_line_map(content)).len(),
-            1
-        );
+        assert!(debug_problems(content, false).is_empty());
+        assert_eq!(debug_problems(content, true).len(), 1);
     }
 
     #[test]
@@ -562,7 +580,7 @@ mod tests {
     #[test]
     fn test_issue_277_debug_pattern_split_by_invisible_character() {
         let content = "console\u{200C}.log(token);\n";
-        let problems = detect_debug_code(content, false, &identity_line_map(content));
+        let problems = debug_problems(content, false);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -573,7 +591,7 @@ mod tests {
     #[test]
     fn test_debug_console_log() {
         let content = "console.log('test');\n";
-        let problems = detect_debug_code(content, false, &identity_line_map(content));
+        let problems = debug_problems(content, false);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -584,43 +602,35 @@ mod tests {
     #[test]
     fn test_debug_dbg_macro() {
         let content = "dbg!(value);\n";
-        let problems = detect_debug_code(content, false, &identity_line_map(content));
+        let problems = debug_problems(content, false);
         assert_eq!(problems.len(), 1);
     }
 
     #[test]
     fn test_debug_strict_includes_console_error() {
         let content = "console.error('fail');\n";
-        assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
-        assert_eq!(
-            detect_debug_code(content, true, &identity_line_map(content)).len(),
-            1
-        );
+        assert!(debug_problems(content, false).is_empty());
+        assert_eq!(debug_problems(content, true).len(), 1);
     }
 
     #[test]
     fn test_debug_strict_includes_eprintln() {
         let content = "eprintln!(\"fail\");\n";
-        assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
-        assert_eq!(
-            detect_debug_code(content, true, &identity_line_map(content)).len(),
-            1
-        );
+        assert!(debug_problems(content, false).is_empty());
+        assert_eq!(debug_problems(content, true).len(), 1);
     }
 
     #[test]
     fn test_debug_print_requires_word_boundary() {
         let content = "sprint(x);\n";
-        assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
+        assert!(debug_problems(content, false).is_empty());
         let content = "pprint(x);\n";
-        assert!(detect_debug_code(content, false, &identity_line_map(content)).is_empty());
+        assert!(debug_problems(content, false).is_empty());
     }
 
     #[test]
     fn test_debug_left_boundary_is_character_based() {
-        let debug = |content: &str, strict: bool| {
-            detect_debug_code(content, strict, &identity_line_map(content))
-        };
+        let debug = |content: &str, strict: bool| debug_problems(content, strict);
         assert!(debug("éprintln!(\"x\");\n", false).is_empty());
         assert!(debug("値print(x)\n", false).is_empty());
         assert!(debug("_println!(\"x\");\n", false).is_empty());
@@ -642,7 +652,7 @@ mod tests {
     #[test]
     fn test_secret_bearer_token() {
         let content = "Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -653,7 +663,7 @@ mod tests {
     #[test]
     fn test_secret_github_token() {
         let content = "token = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn\"\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
     }
 
@@ -665,17 +675,14 @@ mod tests {
             "api_key = \"os.environ.API_KEY\"\n",
             "password = \"getenv.PASSWORD\"\n",
         ] {
-            assert!(
-                detect_secret_patterns(content, &identity_line_map(content)).is_empty(),
-                "{content:?}"
-            );
+            assert!(secret_problems(content).is_empty(), "{content:?}");
         }
     }
 
     #[test]
     fn test_secret_skip_quoted_env_reference() {
         let content = "api_key = \"process.env.API_KEY\"\n";
-        assert!(detect_secret_patterns(content, &identity_line_map(content)).is_empty());
+        assert!(secret_problems(content).is_empty());
     }
 
     #[test]
@@ -686,10 +693,7 @@ mod tests {
             "api_key = \"{{API_TOKEN}}\"\n",
             "api_key = \"ENV[API_TOKEN]\"\n",
         ] {
-            assert!(
-                detect_secret_patterns(content, &identity_line_map(content)).is_empty(),
-                "{content:?}"
-            );
+            assert!(secret_problems(content).is_empty(), "{content:?}");
             assert!(
                 SECRET_PATTERNS.iter().all(|p| !p.regex.is_match(content)),
                 "placeholder now matches a secret regex, so only the skip list hides it: {content:?}"
@@ -700,7 +704,7 @@ mod tests {
     #[test]
     fn test_bearer_with_line_separator_masked_and_detected() {
         let content = "Authorization: Bearer\u{2028}abcdefghijklmnopqrstuvwx\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -715,7 +719,7 @@ mod tests {
     #[test]
     fn test_secret_skipped_match_does_not_shadow_later_secret() {
         let content = "api_key = \"process.env.API_KEY\", password = \"hunter2hunter2\"\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -726,7 +730,7 @@ mod tests {
     #[test]
     fn test_secret_trailing_comment_does_not_bypass_detection() {
         let content = "password = \"hunter2hunter2\"  # ${\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
         assert!(matches!(
             &problems[0].kind,
@@ -734,7 +738,7 @@ mod tests {
         ));
 
         let content = "aws_access_key_id = \"AKIAQWERTYUIOPASDFGH\"  // {{\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
     }
 
@@ -784,7 +788,7 @@ mod tests {
     #[test]
     fn test_multiple_debug_on_same_line_reports_first() {
         let content = "console.log(dbg!(x));\n";
-        let problems = detect_debug_code(content, false, &identity_line_map(content));
+        let problems = debug_problems(content, false);
         assert_eq!(problems.len(), 1);
     }
 
@@ -837,7 +841,7 @@ mod tests {
     #[test]
     fn test_mask_secret_lines_masks_even_when_skip_pattern_present() {
         let content = "api_key = \"process.env.API_KEY\"\n";
-        assert!(detect_secret_patterns(content, &identity_line_map(content)).is_empty());
+        assert!(secret_problems(content).is_empty());
         let masked = mask_secret_lines(content);
         assert!(!masked.contains("process.env.API_KEY"));
         assert!(masked.contains("[line masked: potential hardcoded secret]"));
@@ -942,7 +946,7 @@ mod tests {
     }
 
     fn secret_hints(content: &str) -> Vec<&'static str> {
-        detect_secret_patterns(content, &identity_line_map(content))
+        secret_problems(content)
             .into_iter()
             .filter_map(|p| match p.kind {
                 ProblemKind::SecretPattern { hint } => Some(hint),
@@ -1052,12 +1056,11 @@ mod tests {
             "MYTODO: later\n",
             "auto_fixme: x\n",
         ] {
-            let (todos, fixmes) =
-                detect_todo_and_fixme_comments(content, &identity_line_map(content));
+            let (todos, fixmes) = todo_and_fixme(content);
             assert!(todos.is_empty() && fixmes.is_empty(), "{content:?}");
         }
         for content in ["//TODO: x\n", "#TODO x\n", "/*TODO x */\n"] {
-            let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+            let (todos, _) = todo_and_fixme(content);
             assert_eq!(todos.len(), 1, "{content:?}");
         }
     }
@@ -1068,7 +1071,7 @@ mod tests {
             assert!(
                 is_mask_ignorable(*c),
                 "U+{:04X} missing from mask set",
-                *c as u32
+                u32::from(*c)
             );
         }
     }
@@ -1081,7 +1084,7 @@ mod tests {
             assert!(
                 !masked.contains("ghp_"),
                 "U+{:04X} leaked: {masked}",
-                c as u32
+                u32::from(c)
             );
             assert!(masked.contains("[line masked: potential"));
         }
@@ -1098,11 +1101,11 @@ mod tests {
             assert!(
                 !masked.contains("ghp_"),
                 "U+{:04X} leaked: {masked}",
-                c as u32
+                u32::from(c)
             );
             assert!(masked.contains("[line masked: potential"));
-            let problems = detect_secret_patterns(&line, &identity_line_map(&line));
-            assert_eq!(problems.len(), 1, "U+{:04X} not detected", c as u32);
+            let problems = secret_problems(&line);
+            assert_eq!(problems.len(), 1, "U+{:04X} not detected", u32::from(c));
         }
     }
 
@@ -1112,7 +1115,7 @@ mod tests {
             assert!(
                 !is_mask_ignorable(c),
                 "U+{:04X} must not be stripped",
-                c as u32
+                u32::from(c)
             );
         }
     }
@@ -1120,7 +1123,7 @@ mod tests {
     #[test]
     fn test_detect_secret_patterns_sees_through_invisibles_with_correct_line() {
         let content = "ok\naws_access_key_id = AKIA\u{00AD}ABCDEFGHIJKLMNOP\n";
-        let problems = detect_secret_patterns(content, &identity_line_map(content));
+        let problems = secret_problems(content);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].line, 2);
     }
@@ -1148,12 +1151,12 @@ mod tests {
         assert!(is_valid_marker("TODOLIST TODO: fix", "TODO"));
 
         let content = "// TODOLIST TODO: fix this\n";
-        let (todos, _) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (todos, _) = todo_and_fixme(content);
         assert_eq!(todos.len(), 1);
         assert_eq!(todos[0].line, 1);
 
         let content = "// FIXMELIST FIXME: broken\n";
-        let (_, fixmes) = detect_todo_and_fixme_comments(content, &identity_line_map(content));
+        let (_, fixmes) = todo_and_fixme(content);
         assert_eq!(fixmes.len(), 1);
         assert_eq!(fixmes[0].line, 1);
     }

@@ -1,17 +1,23 @@
+use std::iter;
+
 use super::{Problem, ProblemKind};
 
 const FULLWIDTH_SPACE: char = '\u{3000}';
+
+pub(super) const BOM: char = '\u{FEFF}';
 
 // Not ZWNJ/ZWJ (U+200C/U+200D) or the directional marks (U+200E/U+200F),
 // invisible as they are: emoji sequences, Persian and Indic spelling, and
 // mixed-direction text depend on them, so removing them changes what the
 // file says (issue #265).
-pub(super) const ZERO_WIDTH_CHARS: &[char] = &['\u{200B}', '\u{2060}', '\u{FEFF}'];
+pub(super) const ZERO_WIDTH_CHARS: &[char] = &['\u{200B}', '\u{2060}', BOM];
 
+#[must_use]
 pub(crate) fn normalize_line_endings(content: &str) -> String {
     content.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+#[must_use]
 pub(super) fn fix_fullwidth_spaces(content: &str, line_map: &[usize]) -> (String, Vec<Problem>) {
     let mut problems = vec![];
     for (line_idx, line) in content.lines().enumerate() {
@@ -20,7 +26,7 @@ pub(super) fn fix_fullwidth_spaces(content: &str, line_map: &[usize]) -> (String
             continue;
         }
         let orig_line = line_map[line_idx];
-        problems.extend(std::iter::repeat_n(
+        problems.extend(iter::repeat_n(
             Problem {
                 line: orig_line,
                 kind: ProblemKind::FullWidthSpace,
@@ -33,10 +39,12 @@ pub(super) fn fix_fullwidth_spaces(content: &str, line_map: &[usize]) -> (String
     (result, problems)
 }
 
+#[must_use]
 pub(crate) fn trim_trailing_ws(line: &str) -> &str {
     line.trim_end_matches([' ', '\t'])
 }
 
+#[must_use]
 pub(super) fn remove_trailing_whitespace(content: &str) -> String {
     content
         .lines()
@@ -50,6 +58,7 @@ pub(super) fn remove_trailing_whitespace(content: &str) -> String {
 // remove_zero_width must match the config (removal is optional; fullwidth conversion always
 // runs). Line-dropping fixes (code fences, blank-line limits) are deliberately not reproduced:
 // this only asks whether the line's own trailing whitespace is trimmable.
+#[must_use]
 pub(crate) fn line_after_pre_trim_fixes(line: &str, remove_zero_width: bool) -> String {
     let without_zero_width: String = if remove_zero_width {
         line.chars()
@@ -72,8 +81,8 @@ fn is_blank_line(line: &str) -> bool {
 }
 
 fn split_bom(content: &str) -> (&str, &str) {
-    content.split_at(if content.starts_with('\u{FEFF}') {
-        '\u{FEFF}'.len_utf8()
+    content.split_at(if content.starts_with(BOM) {
+        BOM.len_utf8()
     } else {
         0
     })
@@ -93,6 +102,7 @@ fn reattach_bom(
     (format!("{bom}{}", kept_lines.join("\n")), kept_map)
 }
 
+#[must_use]
 pub(super) fn normalize_eof_newline(content: &str) -> String {
     let trimmed = content.trim_end_matches('\n');
     if trimmed.is_empty() {
@@ -101,6 +111,7 @@ pub(super) fn normalize_eof_newline(content: &str) -> String {
     format!("{trimmed}\n")
 }
 
+#[must_use]
 pub(super) fn remove_leading_blank_lines(
     content: &str,
     line_map: &[usize],
@@ -139,6 +150,7 @@ pub(super) fn remove_leading_blank_lines(
     (result, new_line_map, problems)
 }
 
+#[must_use]
 pub(super) fn limit_consecutive_blank_lines(
     content: &str,
     max: usize,
@@ -183,6 +195,21 @@ pub(super) fn limit_consecutive_blank_lines(
     (result_lines.join("\n"), new_line_map, problems)
 }
 
+fn is_code_fence(line: &str) -> bool {
+    // ' ', '\t' and U+3000 are fence padding: indentation and trailing blanks
+    // around a fence are still a fence, and a leading U+3000 must be included
+    // because fullwidth conversion would otherwise turn a kept line into an
+    // indented fence that the next run removes (breaking idempotency). Form feed
+    // and NBSP are content, so they keep a line from being a fence.
+    let trimmed = line.trim_matches([' ', '\t', FULLWIDTH_SPACE]);
+    trimmed.strip_prefix("```").is_some_and(|after_backticks| {
+        after_backticks
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '+' | ' ' | '\t' | FULLWIDTH_SPACE))
+    })
+}
+
+#[must_use]
 pub(super) fn remove_code_block_remnants(
     content: &str,
     line_map: &[usize],
@@ -193,26 +220,12 @@ pub(super) fn remove_code_block_remnants(
     let (bom, body) = split_bom(content);
 
     for (line_idx, line) in body.lines().enumerate() {
-        // ' ', '\t' and U+3000 are fence padding: indentation and trailing blanks
-        // around a fence are still a fence, and a leading U+3000 must be included
-        // because fullwidth conversion would otherwise turn a kept line into an
-        // indented fence that the next run removes (breaking idempotency). Form feed
-        // and NBSP are content, so they keep a line from being a fence.
-        let trimmed = line.trim_matches([' ', '\t', FULLWIDTH_SPACE]);
-
-        if let Some(after_backticks) = trimmed.strip_prefix("```") {
-            let is_valid_fence = after_backticks.is_empty()
-                || after_backticks.chars().all(|c| {
-                    c.is_alphanumeric() || matches!(c, '-' | '+' | ' ' | '\t' | FULLWIDTH_SPACE)
-                });
-
-            if is_valid_fence {
-                problems.push(Problem {
-                    line: line_map[line_idx],
-                    kind: ProblemKind::CodeBlockRemnant,
-                });
-                continue;
-            }
+        if is_code_fence(line) {
+            problems.push(Problem {
+                line: line_map[line_idx],
+                kind: ProblemKind::CodeBlockRemnant,
+            });
+            continue;
         }
 
         result_lines.push(line);
@@ -224,6 +237,7 @@ pub(super) fn remove_code_block_remnants(
     (result, new_line_map, problems)
 }
 
+#[must_use]
 pub(super) fn remove_zero_width_chars(content: &str, line_map: &[usize]) -> (String, Vec<Problem>) {
     let mut problems = vec![];
     let mut result = String::with_capacity(content.len());
@@ -231,7 +245,7 @@ pub(super) fn remove_zero_width_chars(content: &str, line_map: &[usize]) -> (Str
     for (line_idx, line) in content.lines().enumerate() {
         for (col, ch) in line.chars().enumerate() {
             let is_zero_width = ZERO_WIDTH_CHARS.contains(&ch);
-            let is_bom_at_start = ch == '\u{FEFF}' && line_idx == 0 && col == 0;
+            let is_bom_at_start = ch == BOM && line_idx == 0 && col == 0;
 
             if is_zero_width && !is_bom_at_start {
                 problems.push(Problem {
