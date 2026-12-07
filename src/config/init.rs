@@ -233,62 +233,62 @@ mod tests {
         assert_eq!(
             config.normalize.max_blank_lines,
             Some(2),
-            "the uncommented template must setmax_blank_lines = 2"
+            "the uncommented template must set max_blank_lines = 2"
         );
         assert_eq!(
             config.normalize.remove_zero_width,
             Some(true),
-            "the uncommented template must setremove_zero_width = true"
+            "the uncommented template must set remove_zero_width = true"
         );
         assert_eq!(
             config.normalize.remove_leading_blanks,
             Some(true),
-            "the uncommented template must setremove_leading_blanks = true"
+            "the uncommented template must set remove_leading_blanks = true"
         );
         assert_eq!(
             config.normalize.fix_code_blocks,
             Some(false),
-            "the uncommented template must setfix_code_blocks = false"
+            "the uncommented template must set fix_code_blocks = false"
         );
         assert_eq!(
             config.normalize.detect_todos,
             Some(true),
-            "the uncommented template must setdetect_todos = true"
+            "the uncommented template must set detect_todos = true"
         );
         assert_eq!(
             config.normalize.detect_fixmes,
             Some(true),
-            "the uncommented template must setdetect_fixmes = true"
+            "the uncommented template must set detect_fixmes = true"
         );
         assert_eq!(
             config.normalize.detect_debug,
             Some(true),
-            "the uncommented template must setdetect_debug = true"
+            "the uncommented template must set detect_debug = true"
         );
         assert_eq!(
             config.normalize.strict_debug,
             Some(false),
-            "the uncommented template must setstrict_debug = false"
+            "the uncommented template must set strict_debug = false"
         );
         assert_eq!(
             config.normalize.detect_secrets,
             Some(true),
-            "the uncommented template must setdetect_secrets = true"
+            "the uncommented template must set detect_secrets = true"
         );
         assert_eq!(
             config.normalize.detect_bidi,
             Some(true),
-            "the uncommented template must setdetect_bidi = true"
+            "the uncommented template must set detect_bidi = true"
         );
         assert_eq!(
             config.normalize.max_line_length,
             Some(120),
-            "the uncommented template must setmax_line_length = 120"
+            "the uncommented template must set max_line_length = 120"
         );
         assert_eq!(
             config.normalize.max_file_size,
             Some(10_485_760),
-            "the uncommented template must setmax_file_size = 10485760"
+            "the uncommented template must set max_file_size = 10485760"
         );
     }
 }
