@@ -1,8 +1,9 @@
 use crate::colors::Colors;
 use crate::normalize::{
     line_after_pre_trim_fixes, mask_secret_lines, normalize_line_endings, trim_trailing_ws,
-    NormalizeConfig, NormalizeResult, Problem, ProblemKind,
+    NormalizeResult, Problem, ProblemKind,
 };
+use crate::scan::{Config, RunResult};
 use similar::{ChangeTag, DiffTag, TextDiff};
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -56,24 +57,6 @@ pub enum OutputMode {
     Diff,
 }
 
-pub struct Config {
-    pub check_only: bool,
-    pub output_mode: OutputMode,
-    /// Not derivable from output_mode: --diff --quiet resolves to Quiet, and should_write must
-    /// still honor --diff's no-write guarantee (issue #89).
-    pub diff: bool,
-    pub normalize: NormalizeConfig,
-    pub exclude_patterns: Vec<String>,
-    pub include_hidden: bool,
-}
-
-impl Config {
-    #[must_use]
-    pub fn should_write(&self) -> bool {
-        !self.check_only && !self.diff
-    }
-}
-
 pub struct OutputContext {
     pub(crate) mode: OutputMode,
     pub(crate) colors: Colors,
@@ -89,27 +72,6 @@ impl OutputContext {
             verbose: verbose && mode != OutputMode::Quiet,
             show_progress,
         }
-    }
-}
-
-pub struct RunResult {
-    pub files_fixed: usize,
-    pub files_with_problems: usize,
-    pub warnings: usize,
-    pub errors: usize,
-    pub skipped: usize,
-    pub suppressed: usize,
-    pub suppressed_secrets: usize,
-    pub excluded_arguments: usize,
-}
-
-impl RunResult {
-    pub fn has_problems(&self) -> bool {
-        self.files_with_problems > 0
-    }
-
-    pub fn has_errors(&self) -> bool {
-        self.errors > 0
     }
 }
 

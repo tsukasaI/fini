@@ -1,6 +1,6 @@
 use crate::NormalizeConfig;
 
-use super::toml_schema::NormalizeSection;
+use super::fini_toml::NormalizeSection;
 
 /// Option, not bool: None must fall through to the TOML value.
 #[derive(Debug, Default)]

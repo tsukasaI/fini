@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn test_template_is_valid_toml() {
-        let parsed: Result<super::super::toml_schema::FiniToml, _> =
+        let parsed: Result<super::super::fini_toml::FiniToml, _> =
             toml::from_str(FINI_TOML_TEMPLATE);
         assert!(parsed.is_ok());
     }
@@ -183,7 +183,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let parsed: Result<super::super::toml_schema::FiniToml, _> = toml::from_str(&uncommented);
+        let parsed: Result<super::super::fini_toml::FiniToml, _> = toml::from_str(&uncommented);
         let config = parsed.unwrap_or_else(|err| {
             panic!("uncommented template failed to parse: {err:?}\n---\n{uncommented}")
         });
