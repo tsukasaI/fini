@@ -405,7 +405,7 @@ fn test_init_creates_config_file() {
     assert_eq!(
         stdout_of(&output).trim_end(),
         "Created fini.toml",
-        "--init must report only the created file name"
+        "--init must print only the Created line"
     );
 
     let config_path = dir.path().join("fini.toml");
@@ -1133,7 +1133,7 @@ fn test_cli_disable_todo_detection() {
 
     assert!(
         output.status.success(),
-        "--check with every detection off must exit 0: {}",
+        "--no-detect-todos must let a TODO-only file pass --check: {}",
         stdout_of(&output)
     );
 }
@@ -1153,7 +1153,12 @@ fn test_cli_strict_debug_includes_console_error() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "--strict-debug must make console.error fail --check: {}",
+        stdout_of(&output)
+    );
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("debug code 'console.error'"),
@@ -1336,7 +1341,7 @@ fn test_exit_code_0_on_success() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a fixable file must exit 0 after the fix: {}",
+        "a clean file must exit 0 in fix mode: {}",
         stderr_of(&output)
     );
 }
@@ -1605,7 +1610,7 @@ fn test_exclude_applies_to_explicit_relative_file() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the run with an exclude pattern must exit 0: {:?}",
+        "excluding one explicit file must not fail the run: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1636,7 +1641,7 @@ fn test_dot_prefix_of_explicit_file_is_not_matched_by_exclude() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the run with an exclude pattern must exit 0: {:?}",
+        "a `.*` exclude must not match `./` or `../` arguments: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1676,7 +1681,7 @@ fn test_config_exclude_applies_to_explicit_absolute_file() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the run with an exclude pattern must exit 0: {:?}",
+        "a fini.toml exclude matching an absolute argument must not fail the run: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1708,7 +1713,7 @@ fn test_issue_273_file_outside_cwd_is_scanned_despite_matching_directory_name() 
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the run with an exclude pattern must exit 0: {:?}",
+        "a file outside the cwd must be fixed despite a matching directory exclude: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -1737,7 +1742,7 @@ fn test_file_behind_symlinked_directory_leaving_cwd_stays_excluded() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the run with an exclude pattern must exit 0: {:?}",
+        "excluding a symlinked directory argument must not fail the run: {:?}",
         stderr_of(&output)
     );
     assert_eq!(
