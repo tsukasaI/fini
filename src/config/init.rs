@@ -153,7 +153,7 @@ mod tests {
         assert!(parsed.is_ok());
     }
 
-    /// issue #82
+    // issue #82
     #[test]
     fn test_template_fully_uncommented_is_valid_toml() {
         let mut in_array = false;

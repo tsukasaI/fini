@@ -189,9 +189,9 @@ fn print_diff_or_header_to<W: Write>(
     Ok(())
 }
 
-/// Line-ending, EOF-newline and trailing-whitespace fixes have no `ProblemKind`, so these
-/// bullets are their only report (issue #79). Bullets carry line numbers and category names
-/// only: they are printed next to masked diffs (issue #193).
+// Line-ending, EOF-newline and trailing-whitespace fixes have no `ProblemKind`, so these
+// bullets are their only report (issue #79). Bullets carry line numbers and category names
+// only: they are printed next to masked diffs (issue #193).
 pub fn print_change_summary_to<W: Write>(
     w: &mut W,
     original: &str,
@@ -425,7 +425,7 @@ pub fn print_skipped(path: &Path, reason: &str, ctx: &OutputContext) -> io::Resu
     )
 }
 
-/// Unconditional: masking does not depend on whether secret detection is enabled (issue #93).
+// Unconditional: masking does not depend on whether secret detection is enabled (issue #93).
 fn masked_pair(original: &str, content: &str) -> (String, String) {
     (mask_secret_lines(original), mask_secret_lines(content))
 }
@@ -466,9 +466,8 @@ pub fn print_diff_to<W: Write>(
     Ok(())
 }
 
-/// Other C0 controls pass through (decided in #213): `\t` and the line-ending `\n` must stay
-/// intact. Paths get the rest escaped by `escape_line_breaks`; a diff line's lone CR is handled
-/// in `print_diff_to`.
+// Other C0 controls pass through (decided in #213): `\t` and the line-ending `\n` must stay
+// intact.
 fn escape_terminal_controls(s: &str) -> Cow<'_, str> {
     let needs_escape = |c: char| c == '\u{1B}' || ('\u{80}'..='\u{9F}').contains(&c);
     if !s.contains(needs_escape) {
@@ -485,8 +484,8 @@ fn escape_terminal_controls(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `masked_old_text` / `masked_new_text` must be `mask_secret_lines` of `original` / `content`,
-/// i.e. the text passed to `print_diff_to`: the diff is taken on the lines as displayed.
+// `masked_old_text` / `masked_new_text` must be `mask_secret_lines` of `original` / `content`,
+// i.e. the text passed to `print_diff_to`: the diff is taken on the lines as displayed.
 fn masked_diff_hides_changes(
     original: &str,
     content: &str,

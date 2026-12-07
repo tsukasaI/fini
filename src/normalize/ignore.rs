@@ -9,8 +9,8 @@ pub(super) fn directive_start(line: &str) -> Option<usize> {
     line.find(DIRECTIVE)
 }
 
-/// None = ignore all kinds.
 pub(super) struct IgnoreMap {
+    // None = ignore all kinds, not an empty set.
     ignores: HashMap<usize, Option<HashSet<String>>>,
     fix_kinds_only_directive: bool,
 }
@@ -38,7 +38,7 @@ impl IgnoreMap {
     }
 
     fn insert(&mut self, line: usize, kinds: Option<HashSet<String>>) {
-        // Not None for a vacant slot: None is ignore-all.
+        // Not None for a vacant slot (see the field).
         let slot = self
             .ignores
             .entry(line)
@@ -99,10 +99,10 @@ pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> Igno
 
 const COMMENT_TERMINATORS: [&str; 5] = ["*/", "-->", "#}", "*)", "%>"];
 
-/// Text after the list that is not nothing, a comment terminator or "-- reason" is returned as
-/// one unknown kind, which suppresses nothing. Not "all kinds": "fini:ignore: todo", a mention
-/// inside a string, or a reason without "--" would then suppress every detection on the line, a
-/// secret included.
+// Text after the list that is not nothing, a comment terminator or "-- reason" is returned as
+// one unknown kind, which suppresses nothing. Not "all kinds": "fini:ignore: todo", a mention
+// inside a string, or a reason without "--" would then suppress every detection on the line, a
+// secret included.
 fn parse_kind_list(line: &str, offset: usize) -> Option<HashSet<String>> {
     let after_directive = line[offset..].trim();
     let mut kinds = HashSet::new();

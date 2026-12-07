@@ -12,8 +12,8 @@ use fini::{
     OutputContext, OutputMode, SkipReason, DEFAULT_MAX_FILE_SIZE, FIX_KIND_IGNORE_HINT,
 };
 
-/// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
-/// of surfacing as an io::Error (issue #98). Must run before any threads exist.
+// Rust sets SIGPIPE to SIG_IGN; restore the default so a closed pipe kills the process instead
+// of surfacing as an io::Error (issue #98). Must run before any threads exist.
 #[cfg(unix)]
 fn reset_sigpipe_to_default() {
     // SAFETY: signal() with SIG_DFL/SIG_IGN sets a disposition, not a

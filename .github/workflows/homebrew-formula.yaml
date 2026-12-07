@@ -52,8 +52,7 @@ jobs:
             --dir /tmp/release-assets
 
       # checksums.txt only proves the release agrees with itself: whoever can
-      # replace the tarballs can replace it too. The GitHub Action already
-      # verifies provenance; Homebrew was the one channel without it.
+      # replace the tarballs can replace it too.
       - name: Verify build provenance
         env:
           GH_TOKEN: ${{ github.token }}

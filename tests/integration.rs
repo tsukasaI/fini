@@ -1161,9 +1161,8 @@ fn test_exit_code_2_on_write_permission_error() {
     assert!(stderr.contains("read-only file"), "stderr: {stderr}");
 }
 
-// issue #100: mode 0644 says writable but the process cannot write. A second uid is
-// unavailable, so macOS chflags uchg stands in; it also blocks the rename, hence the stderr
-// assertion below.
+// issue #100: a 0644 file the process still cannot write. A second uid is unavailable, so macOS
+// chflags uchg stands in; it also blocks the rename, hence the stderr assertion below.
 #[cfg(target_os = "macos")]
 #[test]
 fn test_issue_100() {
@@ -4133,7 +4132,6 @@ fn test_issue_225_tracked_gitignored_rescue_survives_inherited_git_env() {
 
 const GIT_IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
 
-// A superproject with submodule `sub` whose own .gitignore hides the tracked, force-added x.js.
 fn superproject_with_ignored_submodule_file() -> (TempDir, TempDir) {
     let sub_src = TempDir::new().unwrap();
     clean_git(sub_src.path(), &["init", "-q"]);
