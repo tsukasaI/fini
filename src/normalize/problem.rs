@@ -4,7 +4,7 @@ pub struct Problem {
     pub kind: ProblemKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProblemKind {
     FullWidthSpace,
     LeadingBlankLines { count: usize },
@@ -34,10 +34,12 @@ pub(crate) fn is_fix_kind_id(id: &str) -> bool {
 pub const FIX_KIND_IGNORE_HINT: &str = "Hint: fini:ignore only suppresses detections (todo, fixme, debug, secret, line-length, bidi); fix kinds like 'fullwidth' cannot be suppressed";
 
 impl ProblemKind {
+    #[must_use]
     pub fn is_detection_only(&self) -> bool {
         self.ignore_id().is_some()
     }
 
+    #[must_use]
     pub fn fix_id(&self) -> Option<&'static str> {
         match self {
             ProblemKind::FullWidthSpace => Some("fullwidth"),
@@ -56,6 +58,7 @@ impl ProblemKind {
 
     /// None for fix kinds, which a directive never suppresses. Exhaustive (no wildcard) so a new
     /// variant must be classified here and in fix_id; `is_detection_only` derives from this.
+    #[must_use]
     pub fn ignore_id(&self) -> Option<&'static str> {
         match self {
             ProblemKind::TodoComment => Some("todo"),

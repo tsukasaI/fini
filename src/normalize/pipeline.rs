@@ -1,12 +1,5 @@
-use super::detect::{
-    check_line_length, detect_bidi_controls, detect_debug_code, detect_secret_patterns,
-    detect_todo_and_fixme_comments,
-};
-use super::fix::{
-    fix_fullwidth_spaces, limit_consecutive_blank_lines, normalize_eof_newline,
-    normalize_line_endings, remove_code_block_remnants, remove_leading_blank_lines,
-    remove_trailing_whitespace, remove_zero_width_chars,
-};
+use super::detect;
+use super::fix;
 use super::ignore;
 use super::problem::Problem;
 
@@ -59,10 +52,12 @@ pub struct NormalizeResult {
 }
 
 impl NormalizeResult {
+    #[must_use]
     pub fn has_changes(&self) -> bool {
         self.changed
     }
 
+    #[must_use]
     pub fn has_detection_problems(&self) -> bool {
         self.problems.iter().any(|p| p.kind.is_detection_only())
     }
@@ -72,11 +67,19 @@ pub(super) fn identity_line_map(content: &str) -> Vec<usize> {
     (1..=content.lines().count()).collect()
 }
 
-pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeResult {
-    let mut result = content.to_string();
-    let mut problems = vec![];
+fn assert_line_map_covers(line_map: &[usize], content: &str) {
+    debug_assert!(
+        line_map.len() >= content.lines().count(),
+        "line_map must have an entry for every line: map {} < lines {}",
+        line_map.len(),
+        content.lines().count()
+    );
+}
 
-    result = normalize_line_endings(&result);
+#[must_use]
+pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeResult {
+    let mut result: String = fix::normalize_line_endings(content);
+    let mut problems = vec![];
 
     // line_map[i]: original 1-indexed line of result line i (0-indexed). A fix that drops or
     // reorders lines must return an updated map, or later problems report post-fix line numbers
@@ -84,41 +87,41 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
     let mut line_map: Vec<usize> = identity_line_map(&result);
 
     if config.remove_zero_width {
-        debug_assert!(line_map.len() >= result.lines().count());
-        let (fixed, zw_problems) = remove_zero_width_chars(&result, &line_map);
+        assert_line_map_covers(&line_map, &result);
+        let (fixed, zero_width_problems) = fix::remove_zero_width_chars(&result, &line_map);
         result = fixed;
-        problems.extend(zw_problems);
+        problems.extend(zero_width_problems);
     }
 
     if config.fix_code_blocks {
-        debug_assert!(line_map.len() >= result.lines().count());
+        assert_line_map_covers(&line_map, &result);
         let (fixed, new_line_map, code_block_problems) =
-            remove_code_block_remnants(&result, &line_map);
+            fix::remove_code_block_remnants(&result, &line_map);
         result = fixed;
         line_map = new_line_map;
         problems.extend(code_block_problems);
     }
 
     if config.remove_leading_blanks {
-        debug_assert!(line_map.len() >= result.lines().count());
+        assert_line_map_covers(&line_map, &result);
         let (fixed, new_line_map, leading_problems) =
-            remove_leading_blank_lines(&result, &line_map);
+            fix::remove_leading_blank_lines(&result, &line_map);
         result = fixed;
         line_map = new_line_map;
         problems.extend(leading_problems);
     }
 
     if let Some(max) = config.max_blank_lines {
-        debug_assert!(line_map.len() >= result.lines().count());
+        assert_line_map_covers(&line_map, &result);
         let (fixed, new_line_map, blank_problems) =
-            limit_consecutive_blank_lines(&result, max, &line_map);
+            fix::limit_consecutive_blank_lines(&result, max, &line_map);
         result = fixed;
         line_map = new_line_map;
         problems.extend(blank_problems);
     }
 
-    debug_assert!(line_map.len() >= result.lines().count());
-    let (fixed, fullwidth_problems) = fix_fullwidth_spaces(&result, &line_map);
+    assert_line_map_covers(&line_map, &result);
+    let (fixed, fullwidth_problems) = fix::fix_fullwidth_spaces(&result, &line_map);
     result = fixed;
     problems.extend(fullwidth_problems);
 
@@ -126,11 +129,12 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
     // fixes may remove or reorder a non-trailing line without threading a new
     // map through, the same way the fixes above do. Trailing-newline
     // collapsing below is fine as-is since it only shortens the tail.
-    result = remove_trailing_whitespace(&result);
-    result = normalize_eof_newline(&result);
+    result = fix::remove_trailing_whitespace(&result);
+    result = fix::normalize_eof_newline(&result);
 
     if config.detect_todos || config.detect_fixmes {
-        let (todo_problems, fixme_problems) = detect_todo_and_fixme_comments(&result, &line_map);
+        let (todo_problems, fixme_problems) =
+            detect::detect_todo_and_fixme_comments(&result, &line_map);
         if config.detect_todos {
             problems.extend(todo_problems);
         }
@@ -140,19 +144,23 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
     }
 
     if config.detect_debug {
-        problems.extend(detect_debug_code(&result, config.strict_debug, &line_map));
+        problems.extend(detect::detect_debug_code(
+            &result,
+            config.strict_debug,
+            &line_map,
+        ));
     }
 
     if config.detect_secrets {
-        problems.extend(detect_secret_patterns(&result, &line_map));
+        problems.extend(detect::detect_secret_patterns(&result, &line_map));
     }
 
     if config.detect_bidi {
-        problems.extend(detect_bidi_controls(&result, &line_map));
+        problems.extend(detect::detect_bidi_controls(&result, &line_map));
     }
 
     if let Some(max_length) = config.max_line_length {
-        problems.extend(check_line_length(&result, max_length, &line_map));
+        problems.extend(detect::check_line_length(&result, max_length, &line_map));
     }
 
     let mut suppressed = vec![];
@@ -161,11 +169,11 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         let ignore_map = ignore::parse_ignore_directives(&result, &line_map);
         ignores_only_fix_kinds = ignore_map.has_fix_kinds_only_directive();
         if !ignore_map.is_empty() {
-            let (sup, kept): (Vec<_>, Vec<_>) = problems
+            let (suppressed_here, kept_problems): (Vec<_>, Vec<_>) = problems
                 .into_iter()
                 .partition(|p| ignore_map.is_ignored(p.line, &p.kind));
-            suppressed = sup;
-            problems = kept;
+            suppressed = suppressed_here;
+            problems = kept_problems;
         }
     }
 
@@ -183,7 +191,7 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::{fix, ProblemKind};
+    use crate::normalize::ProblemKind;
 
     #[test]
     fn test_first_directive_on_line_decides() {
@@ -479,9 +487,10 @@ mod tests {
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LeadingBlankLines { .. }));
         assert!(problem.is_some());
-        if let ProblemKind::LeadingBlankLines { count } = problem.unwrap().kind {
-            assert_eq!(count, 3);
-        }
+        let ProblemKind::LeadingBlankLines { count } = problem.unwrap().kind else {
+            panic!("expected a LeadingBlankLines problem");
+        };
+        assert_eq!(count, 3);
     }
 
     #[test]
@@ -834,10 +843,11 @@ mod tests {
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::ExcessiveBlankLines { .. }));
         assert!(problem.is_some());
-        if let ProblemKind::ExcessiveBlankLines { found, limit } = problem.unwrap().kind {
-            assert_eq!(found, 3);
-            assert_eq!(limit, 1);
-        }
+        let ProblemKind::ExcessiveBlankLines { found, limit } = problem.unwrap().kind else {
+            panic!("expected an ExcessiveBlankLines problem");
+        };
+        assert_eq!(found, 3);
+        assert_eq!(limit, 1);
     }
 
     #[test]
@@ -967,10 +977,10 @@ mod tests {
             fix_code_blocks: true,
             ..NormalizeConfig::default()
         };
-        for lang in &["python", "javascript", "c++", "c-sharp", ""] {
-            let input = format!("```{}\ncode\n", lang);
+        for lang in ["python", "javascript", "c++", "c-sharp", ""] {
+            let input = format!("```{lang}\ncode\n");
             let result = normalize_content(&input, &config);
-            assert_eq!(result.content, "code\n", "Failed for lang: {}", lang);
+            assert_eq!(result.content, "code\n", "Failed for lang: {lang}");
         }
     }
 
@@ -1249,10 +1259,11 @@ mod tests {
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
         assert!(problem.is_some());
-        if let ProblemKind::LongLine { length, limit } = problem.unwrap().kind {
-            assert_eq!(length, 121);
-            assert_eq!(limit, 120);
-        }
+        let ProblemKind::LongLine { length, limit } = problem.unwrap().kind else {
+            panic!("expected a LongLine problem");
+        };
+        assert_eq!(length, 121);
+        assert_eq!(limit, 120);
     }
 
     #[test]
@@ -1301,10 +1312,11 @@ mod tests {
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
         assert!(problem.is_some());
-        if let ProblemKind::LongLine { length, limit } = problem.unwrap().kind {
-            assert_eq!(length, 41);
-            assert_eq!(limit, 40);
-        }
+        let ProblemKind::LongLine { length, limit } = problem.unwrap().kind else {
+            panic!("expected a LongLine problem");
+        };
+        assert_eq!(length, 41);
+        assert_eq!(limit, 40);
     }
 
     #[test]
@@ -1439,9 +1451,10 @@ mod tests {
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::DebugCode { .. }));
         assert!(problem.is_some());
-        if let ProblemKind::DebugCode { pattern } = &problem.unwrap().kind {
-            assert_eq!(*pattern, "console.log");
-        }
+        let ProblemKind::DebugCode { pattern } = &problem.unwrap().kind else {
+            panic!("expected a DebugCode problem");
+        };
+        assert_eq!(*pattern, "console.log");
     }
 
     #[test]
@@ -1571,11 +1584,7 @@ mod tests {
 
     #[test]
     fn test_ignore_next_line_selective() {
-        let config = NormalizeConfig {
-            detect_debug: true,
-            detect_todos: true,
-            ..NormalizeConfig::default()
-        };
+        let config = NormalizeConfig::default();
         let input = "# fini:ignore-next-line debug\nprint('hello') # TODO: later\n";
         let result = normalize_content(input, &config);
         assert_eq!(result.problems.len(), 1);
