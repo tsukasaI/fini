@@ -1562,7 +1562,8 @@ fn test_issue_275_excluded_directory_argument_scans_nothing() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "excluding the only directory argument must exit 0: {}",
+        "excluding the only directory argument must exit 0: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stderr = stderr_of(&output);
@@ -1586,7 +1587,8 @@ fn test_check_exits_zero_when_only_explicit_file_is_excluded() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "excluding the only file argument must exit 0: {}",
+        "excluding the only file argument must exit 0: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stderr = stderr_of(&output);
@@ -1877,7 +1879,8 @@ fn test_check_diff_shows_detection_only_problems() {
     assert_eq!(
         output.status.code(),
         Some(1),
-        "a detection-only secret must fail --check --diff: {}",
+        "a detection-only secret must fail --check --diff: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stdout = stdout_of(&output);
@@ -1893,7 +1896,7 @@ fn test_stdin_check_ignore_fullwidth_still_reports_line_1() {
     assert_eq!(
         output.status.code(),
         Some(1),
-        "a fullwidth space must fail the stdin check: {}",
+        "a fullwidth space must fail the stdin check despite fini:ignore: {}",
         stderr_of(&output)
     );
 
@@ -1915,7 +1918,7 @@ fn test_fix_kind_only_ignore_hint_printed_once_across_files() {
     assert_eq!(
         output.status.code(),
         Some(1),
-        "a fix-kind problem must fail the check: {}",
+        "an ignored fix-kind problem must still fail the check: {}",
         stderr_of(&output)
     );
 
@@ -2244,7 +2247,8 @@ fn test_suppressed_secret_leaves_audit_trail() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "suppression must still work: {}",
+        "suppression must still work: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
 
@@ -2285,7 +2289,8 @@ fn test_utf16_file_skipped_with_accurate_reason() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a skipped UTF-16 file must not fail the run: {}",
+        "a skipped UTF-16 file must not fail the run: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stdout = stdout_of(&output);
@@ -2307,7 +2312,8 @@ fn test_skipped_files_counted_in_summary_without_verbose() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a skipped binary file must not fail the run: {}",
+        "a skipped binary file must not fail the run: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stdout = stdout_of(&output);
@@ -2328,7 +2334,8 @@ fn test_empty_file_not_counted_as_skipped() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "an empty file must not fail the check: {}",
+        "an empty file must not fail the check: stdout: {} stderr: {}",
+        stdout_of(&output),
         stderr_of(&output)
     );
     let stdout = stdout_of(&output);
@@ -2638,18 +2645,18 @@ fn test_stdin_utf16_bom_exits_2_without_output() {
         assert_eq!(
             output.status.code(),
             Some(2),
-            "UTF-16 stdin must exit 2: {}",
+            "UTF-16 stdin ({bom:02x?}) must exit 2: {}",
             stderr_of(&output)
         );
         assert!(
             output.stdout.is_empty(),
-            "UTF-16 stdin must produce no stdout: {:?}",
+            "UTF-16 stdin ({bom:02x?}) must produce no stdout: {:?}",
             output.stdout
         );
         let stderr = stderr_of(&output);
         assert!(
             stderr.contains("UTF-16"),
-            "UTF-16 stdin must be reported as such, stderr: {stderr}"
+            "UTF-16 stdin ({bom:02x?}) must be reported as such, stderr: {stderr}"
         );
     }
 }
