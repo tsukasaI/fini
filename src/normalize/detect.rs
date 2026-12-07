@@ -330,7 +330,7 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
 // stripped regardless of --keep-zero-width. A private key is masked as a block, BEGIN through
 // END, since only the BEGIN line matches a pattern; with no END it runs to the end of the
 // content (over-masks rather than leaks).
-pub(super) fn mask_secret_lines(content: &str) -> String {
+pub(crate) fn mask_secret_lines(content: &str) -> String {
     let patterns = &*SECRET_PATTERNS;
     let mut out = String::with_capacity(content.len());
     let mut in_private_key = false;
