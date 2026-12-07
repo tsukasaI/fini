@@ -62,6 +62,7 @@ pub struct ConfigDiscovery {
 /// the walk continues, so a `pkg/fini.toml -> ../fini.toml` does not hide the root config. Not
 /// followed: a discovered path comes from the scanned repository, and its symlink can point at
 /// any file outside the tree.
+#[must_use]
 pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
     let bounded = has_git_marker(start_dir);
     let mut skipped = Vec::new();
@@ -96,7 +97,6 @@ pub fn load_config(path: &Path) -> Result<FiniToml, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use tempfile::TempDir;
 
     #[test]

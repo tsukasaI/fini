@@ -19,6 +19,7 @@ pub struct CliNormalizeOptions {
     pub max_file_size: Option<u64>,
 }
 
+#[must_use]
 pub fn merge_normalize_config(
     cli: &CliNormalizeOptions,
     toml: Option<&NormalizeSection>,
@@ -86,6 +87,7 @@ pub fn merge_normalize_config(
 
 /// Not a field-by-field merge: a non-empty CLI --exclude list wins outright; there is no
 /// per-pattern precedence.
+#[must_use]
 pub fn merge_exclude_patterns(
     cli_exclude: &[String],
     toml_exclude: Option<&[String]>,

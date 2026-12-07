@@ -128,10 +128,12 @@ fn main() -> ExitCode {
         return handle_init();
     }
 
-    let toml_config = match load_configuration(cli.config.as_deref(), cli.quiet) {
+    let cwd = std::env::current_dir().ok();
+
+    let toml_config = match load_configuration(cli.config.as_deref(), cwd.as_deref(), cli.quiet) {
         Ok(config) => config,
         Err(e) => {
-            eprintln!("Error: {}", escape_multiline_message(&e));
+            eprintln!("Error: {}", escape_multiline_message(&e.to_string()));
             return Exit::Error.into();
         }
     };
@@ -157,7 +159,7 @@ fn main() -> ExitCode {
     }
 
     if !cli.quiet {
-        check_editorconfig_warnings();
+        check_editorconfig_warnings(cwd.as_deref());
     }
 
     let output_mode = if cli.quiet {
