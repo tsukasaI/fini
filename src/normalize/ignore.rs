@@ -155,86 +155,149 @@ mod tests {
     fn ignore_all_same_line() {
         let content = "// TODO: fix this fini:ignore\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a bare fini:ignore must suppress a TODO on its own line: {content:?}"
+        );
+        assert!(
+            map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }),
+            "a bare fini:ignore must suppress every kind, including debug code: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_selective_same_line() {
         let content = "console.log('x'); // TODO: fix fini:ignore debug\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(
-            1,
-            &ProblemKind::DebugCode {
-                pattern: "console.log("
-            }
-        ));
-        assert!(!map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(
+                1,
+                &ProblemKind::DebugCode {
+                    pattern: "console.log("
+                }
+            ),
+            "fini:ignore debug must suppress console.log on that line: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(1, &ProblemKind::TodoComment),
+            "fini:ignore debug must not suppress the TODO on that line: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_multiple_kinds() {
         let content = "// fini:ignore todo,debug,secret\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "dbg!(" }));
-        assert!(map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
-        assert!(!map.is_ignored(1, &ProblemKind::FixmeComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a todo,debug,secret list must suppress TODO: {content:?}"
+        );
+        assert!(
+            map.is_ignored(1, &ProblemKind::DebugCode { pattern: "dbg!(" }),
+            "a todo,debug,secret list must suppress debug code: {content:?}"
+        );
+        assert!(
+            map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }),
+            "a todo,debug,secret list must suppress secrets: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(1, &ProblemKind::FixmeComment),
+            "a kind missing from the list (fixme) must stay reported: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_kinds_with_spaces() {
         let content = "// fini:ignore todo , debug\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "spaces before a comma must not hide the todo kind: {content:?}"
+        );
+        assert!(
+            map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }),
+            "spaces after a comma must not hide the debug kind: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_next_line_all() {
         let content = "// fini:ignore-next-line\n// TODO: fix this\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(2, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "dbg!(" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "the directive line itself must be suppressed: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::TodoComment),
+            "a bare ignore-next-line must suppress a TODO on line 2: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::DebugCode { pattern: "dbg!(" }),
+            "a bare ignore-next-line must suppress debug code on line 2: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_next_line_selective() {
         let content = "# fini:ignore-next-line debug,secret\nprint('hello')\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
-        assert!(map.is_ignored(2, &ProblemKind::SecretPattern { hint: "key" }));
-        assert!(!map.is_ignored(2, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }),
+            "ignore-next-line debug,secret must suppress debug code on line 2: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::SecretPattern { hint: "key" }),
+            "ignore-next-line debug,secret must suppress secrets on line 2: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(2, &ProblemKind::TodoComment),
+            "ignore-next-line debug,secret must not suppress a TODO on line 2: {content:?}"
+        );
     }
 
     #[test]
     fn hash_comment_style() {
         let content = "# TODO: something fini:ignore\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a directive after a # comment must be recognized: {content:?}"
+        );
     }
 
     #[test]
     fn block_comment_style() {
         let content = "/* TODO: something fini:ignore */\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a directive inside a block comment must be recognized: {content:?}"
+        );
     }
 
     #[test]
     fn html_comment_style() {
         let content = "<!-- TODO: something fini:ignore -->\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a directive inside an HTML comment must be recognized: {content:?}"
+        );
     }
 
     #[test]
     fn block_comment_selective() {
         let content = "/* fini:ignore todo */\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(!map.is_ignored(1, &ProblemKind::FixmeComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "a todo kind before the block terminator must suppress TODO: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(1, &ProblemKind::FixmeComment),
+            "a todo kind before the block terminator must not suppress FIXME: {content:?}"
+        );
     }
 
     #[test]
@@ -246,7 +309,10 @@ mod tests {
             "# TODO: x fini:ignore -- kept on purpose\n",
         ] {
             let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-            assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
+            assert!(
+                map.is_ignored(1, &ProblemKind::TodoComment),
+                "a directive before any comment terminator must suppress TODO: {content:?}"
+            );
             assert!(
                 map.is_ignored(1, &ProblemKind::FixmeComment),
                 "no kind named means all kinds: {content:?}"
@@ -262,7 +328,10 @@ mod tests {
             "(* TODO: x fini:ignore todo, debug *)\n",
         ] {
             let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-            assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
+            assert!(
+                map.is_ignored(1, &ProblemKind::TodoComment),
+                "the named todo kind must still suppress TODO when text follows: {content:?}"
+            );
             assert!(
                 !map.is_ignored(1, &ProblemKind::FixmeComment),
                 "only the named kinds: {content:?}"
@@ -274,7 +343,10 @@ mod tests {
     fn second_kind_before_a_terminator_is_read() {
         let content = "(* TODO: x fini:ignore todo, debug *)\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::DebugCode { pattern: "print(" }),
+            "a second kind before the terminator must be read as debug: {content:?}"
+        );
     }
 
     #[test]
@@ -294,7 +366,10 @@ mod tests {
                 ProblemKind::TodoComment,
                 ProblemKind::BidiControl,
             ] {
-                assert!(!map.is_ignored(1, &kind), "{kind:?} in {content:?}");
+                assert!(
+                    !map.is_ignored(1, &kind),
+                    "unrecognized directive text must suppress nothing: {kind:?} in {content:?}"
+                );
             }
         }
     }
@@ -308,10 +383,13 @@ mod tests {
             "# TODO: x fini:ignore todo--\n",
         ] {
             let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-            assert!(map.is_ignored(1, &ProblemKind::TodoComment), "{content:?}");
+            assert!(
+                map.is_ignored(1, &ProblemKind::TodoComment),
+                "a terminator glued to todo must still leave the todo kind suppressed: {content:?}"
+            );
             assert!(
                 !map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }),
-                "{content:?}"
+                "a terminator glued to the list must not turn it into all kinds: {content:?}"
             );
         }
     }
@@ -320,62 +398,104 @@ mod tests {
     fn comma_inside_a_reason_does_not_name_a_kind() {
         let content = "# TODO: x fini:ignore todo -- legacy, secret rotation pending\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(!map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "the todo kind before the reason must suppress TODO: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }),
+            "a word after a comma inside the reason must not name the secret kind: {content:?}"
+        );
     }
 
     #[test]
     fn unknown_first_word_still_suppresses_nothing() {
         let content = "// TODO: x fini:ignore tood\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(!map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            !map.is_ignored(1, &ProblemKind::TodoComment),
+            "a misspelled first kind must suppress nothing: {content:?}"
+        );
     }
 
     #[test]
     fn directive_line_self_suppresses() {
         let content = "// fini:ignore-next-line todo\nsome code\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(!map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "ignore-next-line todo must suppress the TODO kind on its own line: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(1, &ProblemKind::SecretPattern { hint: "key" }),
+            "ignore-next-line todo must not suppress other kinds on its own line: {content:?}"
+        );
     }
 
     #[test]
     fn unknown_kind_silently_ignored() {
         let content = "// fini:ignore unknown,todo\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "an unknown kind in the list must not stop the known todo kind from applying: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_next_line_at_end_of_file() {
         let content = "// fini:ignore-next-line\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(1, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(2, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(1, &ProblemKind::TodoComment),
+            "the directive line must suppress its own line: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::TodoComment),
+            "a directive on the last line must also cover the nonexistent next line without failing: {content:?}"
+        );
     }
 
     #[test]
     fn multiple_directives_merge() {
         let content = "// fini:ignore-next-line todo\n// FIXME: broken fini:ignore fixme\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(2, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(2, &ProblemKind::FixmeComment));
-        assert!(!map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
+        assert!(
+            map.is_ignored(2, &ProblemKind::TodoComment),
+            "the todo from the ignore-next-line directive must apply to line 2: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::FixmeComment),
+            "the fixme from the same-line directive must apply to line 2: {content:?}"
+        );
+        assert!(
+            !map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }),
+            "kinds named by neither directive must stay reported on line 2: {content:?}"
+        );
     }
 
     #[test]
     fn ignore_all_wins_over_selective() {
         let content = "// fini:ignore-next-line\n// TODO: fix fini:ignore todo\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(2, &ProblemKind::TodoComment));
-        assert!(map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }));
+        assert!(
+            map.is_ignored(2, &ProblemKind::TodoComment),
+            "line 2 must stay suppressed for TODO when both directives apply: {content:?}"
+        );
+        assert!(
+            map.is_ignored(2, &ProblemKind::DebugCode { pattern: "print(" }),
+            "a bare directive must win over the selective one and suppress debug code: {content:?}"
+        );
     }
 
     #[test]
     fn no_directives_returns_empty() {
         let content = "// just a comment\nfn main() {}\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_empty());
+        assert!(
+            map.is_empty(),
+            "content without directives must give an empty ignore map: {content:?}"
+        );
     }
 
     #[test]
@@ -393,7 +513,10 @@ mod tests {
             assert!(!map.is_ignored(1, kind), "selective: {kind:?}");
             assert!(!map.is_ignored(2, kind), "ignore-all: {kind:?}");
         }
-        assert!(map.is_ignored(2, &ProblemKind::TodoComment));
+        assert!(
+            map.is_ignored(2, &ProblemKind::TodoComment),
+            "a bare fini:ignore must still suppress detection kinds on line 2: {content:?}"
+        );
     }
 
     #[test]
@@ -402,12 +525,30 @@ mod tests {
             parse_ignore_directives(content, &normalize::identity_line_map(content))
                 .has_fix_kinds_only_directive()
         };
-        assert!(flagged("x fini:ignore fullwidth\n"));
-        assert!(flagged("# fini:ignore-next-line zero-width, blank-lines\n"));
-        assert!(!flagged("x fini:ignore\n"));
-        assert!(!flagged("x fini:ignore todo\n"));
-        assert!(!flagged("x fini:ignore fullwidth,todo\n"));
-        assert!(!flagged("x fini:ignore bogus\n"));
+        assert!(
+            flagged("x fini:ignore fullwidth\n"),
+            "a directive naming only a fix kind must set the flag"
+        );
+        assert!(
+            flagged("# fini:ignore-next-line zero-width, blank-lines\n"),
+            "an ignore-next-line naming only fix kinds must set the flag"
+        );
+        assert!(
+            !flagged("x fini:ignore\n"),
+            "a bare directive must not set the flag"
+        );
+        assert!(
+            !flagged("x fini:ignore todo\n"),
+            "a directive naming a detection kind must not set the flag"
+        );
+        assert!(
+            !flagged("x fini:ignore fullwidth,todo\n"),
+            "a list mixing fix and detection kinds must not set the flag"
+        );
+        assert!(
+            !flagged("x fini:ignore bogus\n"),
+            "an unknown kind must not set the flag"
+        );
     }
 
     #[test]
@@ -423,13 +564,23 @@ mod tests {
         };
         assert_eq!(
             merged(set(&["todo"]), set(&["fixme"])),
-            set(&["todo", "fixme"])
+            set(&["todo", "fixme"]),
+            "two kind sets must merge into their union"
         );
-        assert_eq!(merged(set(&["todo"]), IgnoredKinds::All), IgnoredKinds::All);
-        assert_eq!(merged(IgnoredKinds::All, set(&["todo"])), IgnoredKinds::All);
+        assert_eq!(
+            merged(set(&["todo"]), IgnoredKinds::All),
+            IgnoredKinds::All,
+            "merging all kinds into a set must give all kinds"
+        );
+        assert_eq!(
+            merged(IgnoredKinds::All, set(&["todo"])),
+            IgnoredKinds::All,
+            "merging a set into all kinds must keep all kinds"
+        );
         assert_eq!(
             merged(IgnoredKinds::All, IgnoredKinds::All),
-            IgnoredKinds::All
+            IgnoredKinds::All,
+            "merging all kinds with all kinds must stay all kinds"
         );
     }
 
@@ -438,12 +589,15 @@ mod tests {
         let content =
             "let x = \"a very long string that exceeds the limit\"; // fini:ignore line-length\n";
         let map = parse_ignore_directives(content, &normalize::identity_line_map(content));
-        assert!(map.is_ignored(
-            1,
-            &ProblemKind::LongLine {
-                length: 100,
-                limit: 80
-            }
-        ));
+        assert!(
+            map.is_ignored(
+                1,
+                &ProblemKind::LongLine {
+                    length: 100,
+                    limit: 80
+                }
+            ),
+            "fini:ignore line-length must suppress a long-line problem: {content:?}"
+        );
     }
 }

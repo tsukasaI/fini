@@ -205,7 +205,7 @@ mod tests {
                     .problems
                     .iter()
                     .any(|p| p.kind == ProblemKind::TodoComment && p.line == 2),
-                "{input:?}"
+                "only the first directive on a line may apply, so the TODO on line 2 must still be reported: {input:?}"
             );
         }
     }
@@ -217,13 +217,16 @@ mod tests {
             "# fini:ignore-next-line fullwidth\na\u{3000}b\n",
         ] {
             let result = normalize_content(input, &NormalizeConfig::default());
-            assert!(result.suppressed.is_empty(), "{input:?}");
+            assert!(
+                result.suppressed.is_empty(),
+                "a fix kind must never land in the suppressed list: {input:?}"
+            );
             assert!(
                 result
                     .problems
                     .iter()
                     .any(|p| p.kind == ProblemKind::FullWidthSpace && p.line == 2),
-                "{input:?}"
+                "the fullwidth space on line 2 must still be reported despite ignore-next-line: {input:?}"
             );
         }
     }
@@ -231,171 +234,262 @@ mod tests {
     #[test]
     fn test_ignore_does_not_suppress_zero_width() {
         let result = normalize_content("x\u{200B}y # fini:ignore\n", &NormalizeConfig::default());
-        assert!(result.suppressed.is_empty());
-        assert!(result
-            .problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::ZeroWidthCharacter && p.line == 1));
+        assert!(
+            result.suppressed.is_empty(),
+            "a zero width fix must never land in the suppressed list: {result:?}"
+        );
+        assert!(
+            result
+                .problems
+                .iter()
+                .any(|p| p.kind == ProblemKind::ZeroWidthCharacter && p.line == 1),
+            "the zero width character on line 1 must still be reported despite fini:ignore: {result:?}"
+        );
     }
 
     #[test]
     fn test_fix_kinds_only_directive_sets_flag() {
         let config = NormalizeConfig::default();
         let flagged = |input: &str| normalize_content(input, &config).ignores_only_fix_kinds;
-        assert!(flagged("a\u{3000}b # fini:ignore fullwidth\n"));
-        assert!(!flagged("a\u{3000}b # fini:ignore\n"));
-        assert!(!flagged("a\u{3000}b # fini:ignore todo\n"));
+        assert!(
+            flagged("a\u{3000}b # fini:ignore fullwidth\n"),
+            "a directive naming only fullwidth must set the fix-kinds-only flag"
+        );
+        assert!(
+            !flagged("a\u{3000}b # fini:ignore\n"),
+            "a bare directive must not set the fix-kinds-only flag"
+        );
+        assert!(
+            !flagged("a\u{3000}b # fini:ignore todo\n"),
+            "a directive naming a detection kind must not set the fix-kinds-only flag"
+        );
     }
 
     #[test]
     fn test_ignored_problems_recorded_as_suppressed() {
         let input = "password = \"supersecret123\" # fini:ignore secret\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result
-            .problems
-            .iter()
-            .all(|p| !matches!(p.kind, ProblemKind::SecretPattern { .. })));
-        assert_eq!(result.suppressed.len(), 1);
-        assert!(matches!(
-            result.suppressed[0].kind,
-            ProblemKind::SecretPattern { .. }
-        ));
+        assert!(
+            result
+                .problems
+                .iter()
+                .all(|p| !matches!(p.kind, ProblemKind::SecretPattern { .. })),
+            "the ignored secret must be gone from the reported problems: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            result.suppressed.len(),
+            1,
+            "the ignored secret must be recorded once as suppressed: {input:?}, {result:?}"
+        );
+        assert!(
+            matches!(result.suppressed[0].kind, ProblemKind::SecretPattern { .. }),
+            "the suppressed record must be the secret finding: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_directive_suppressed_line_uses_original_number_after_shift() {
         let input = "\n\npassword = \"supersecret123\" # fini:ignore secret\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.suppressed.len(), 1);
-        assert_eq!(result.suppressed[0].line, 3);
+        assert_eq!(
+            result.suppressed.len(),
+            1,
+            "the suppressed secret must be recorded once: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            result.suppressed[0].line, 3,
+            "the suppressed secret must keep line 3 although leading blanks were removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_next_line_targets_literal_next_line_after_shift() {
         let input = "\n\n// fini:ignore-next-line\n// TODO: x\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result
-            .problems
-            .iter()
-            .all(|p| !matches!(p.kind, ProblemKind::TodoComment)));
-        assert_eq!(result.suppressed.len(), 1);
-        assert_eq!(result.suppressed[0].line, 4);
+        assert!(
+            result
+                .problems
+                .iter()
+                .all(|p| !matches!(p.kind, ProblemKind::TodoComment)),
+            "the TODO on the line after the directive must be suppressed: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            result.suppressed.len(),
+            1,
+            "the suppressed TODO must be recorded once: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            result.suppressed[0].line, 4,
+            "the suppressed TODO must keep line 4 although leading blanks were removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_no_directives_leaves_suppressed_empty() {
         let input = "// TODO: fix this\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.suppressed.is_empty());
-        assert_eq!(result.problems.len(), 1);
+        assert!(
+            result.suppressed.is_empty(),
+            "without a directive nothing may be suppressed: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            result.problems.len(),
+            1,
+            "without a directive the TODO must be reported once: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_add_eof_newline_when_missing() {
         let input = "hello";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "a missing final newline must be added: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_no_change_when_eof_newline_exists() {
         let input = "hello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "content that already ends with one newline must stay unchanged: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_normalize_multiple_trailing_newlines() {
         let input = "hello\n\n\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "extra trailing newlines must collapse to one: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_normalize_multiple_trailing_newlines_with_content() {
         let input = "line1\nline2\n\n\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "extra trailing newlines after several lines must collapse to one: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_crlf_to_lf() {
         let input = "line1\r\nline2\r\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "CRLF line endings must become LF: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_cr_only_to_lf() {
         let input = "line1\rline2\r";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "lone CR line endings must become LF: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_mixed_line_endings() {
         let input = "line1\r\nline2\rline3\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\nline3\n");
+        assert_eq!(
+            result.content, "line1\nline2\nline3\n",
+            "CRLF, CR and LF mixed in one file must all become LF: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_lf_unchanged() {
         let input = "line1\nline2\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "LF-only content must stay unchanged: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_remove_trailing_spaces() {
         let input = "hello   \nworld  \n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\nworld\n");
+        assert_eq!(
+            result.content, "hello\nworld\n",
+            "trailing spaces must be removed from every line: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_remove_trailing_tabs() {
         let input = "hello\t\t\nworld\t\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\nworld\n");
+        assert_eq!(
+            result.content, "hello\nworld\n",
+            "trailing tabs must be removed from every line: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_preserve_blank_lines() {
         let input = "line1\n\nline2\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\n\nline2\n");
+        assert_eq!(
+            result.content, "line1\n\nline2\n",
+            "a single blank line between lines must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_preserve_indentation() {
         let input = "    indented\n\tTabbed\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "    indented\n\tTabbed\n");
+        assert_eq!(
+            result.content, "    indented\n\tTabbed\n",
+            "leading spaces and tabs must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_mixed_trailing_whitespace() {
         let input = "hello  \t \nworld\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\nworld\n");
+        assert_eq!(
+            result.content, "hello\nworld\n",
+            "mixed trailing spaces and tabs must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_detect_fullwidth_space() {
         let input = "hello\u{3000}world\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result
-            .problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::FullWidthSpace));
+        assert!(
+            result
+                .problems
+                .iter()
+                .any(|p| p.kind == ProblemKind::FullWidthSpace),
+            "a fullwidth space must be reported: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_fix_fullwidth_space() {
         let input = "hello\u{3000}world\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello world\n");
+        assert_eq!(
+            result.content, "hello world\n",
+            "a fullwidth space must become an ASCII space: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -406,22 +500,33 @@ mod tests {
             .problems
             .iter()
             .find(|p| p.kind == ProblemKind::FullWidthSpace);
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 2);
+        assert!(
+            problem.is_some(),
+            "the fullwidth space must be reported: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            2,
+            "the fullwidth space must be reported on line 2: {input:?}"
+        );
     }
 
     #[test]
     fn test_multiple_fullwidth_spaces() {
         let input = "a\u{3000}b\u{3000}c\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "a b c\n");
+        assert_eq!(
+            result.content, "a b c\n",
+            "every fullwidth space must become an ASCII space: {input:?}, {result:?}"
+        );
         assert_eq!(
             result
                 .problems
                 .iter()
                 .filter(|p| p.kind == ProblemKind::FullWidthSpace)
                 .count(),
-            2
+            2,
+            "each of the two fullwidth spaces must be reported: {input:?}, {result:?}"
         );
     }
 
@@ -429,42 +534,60 @@ mod tests {
     fn test_has_changes_when_content_modified() {
         let input = "hello";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.has_changes());
+        assert!(
+            result.has_changes(),
+            "adding a final newline must count as a change: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_no_changes_when_content_already_normalized() {
         let input = "hello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(!result.has_changes());
+        assert!(
+            !result.has_changes(),
+            "already normalized content must report no change: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_has_changes_with_trailing_whitespace() {
         let input = "hello   \n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.has_changes());
+        assert!(
+            result.has_changes(),
+            "removing trailing whitespace must count as a change: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_remove_leading_blank_lines() {
         let input = "\n\n\nhello\nworld\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\nworld\n");
+        assert_eq!(
+            result.content, "hello\nworld\n",
+            "all leading blank lines must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_single_leading_blank_line() {
         let input = "\nhello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "a single leading blank line must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_no_leading_blank_lines_unchanged() {
         let input = "hello\nworld\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\nworld\n");
+        assert_eq!(
+            result.content, "hello\nworld\n",
+            "content without leading blank lines must stay unchanged: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -475,7 +598,10 @@ mod tests {
         };
         let input = "\n\nhello\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "\n\nhello\n");
+        assert_eq!(
+            result.content, "\n\nhello\n",
+            "leading blank lines must be kept when removal is disabled: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -486,11 +612,17 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LeadingBlankLines { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "removing leading blank lines must be reported: {input:?}"
+        );
         let ProblemKind::LeadingBlankLines { count } = problem.unwrap().kind else {
             panic!("expected a LeadingBlankLines problem");
         };
-        assert_eq!(count, 3);
+        assert_eq!(
+            count, 3,
+            "the report must say 3 leading blank lines were removed: {input:?}"
+        );
     }
 
     #[test]
@@ -501,8 +633,15 @@ mod tests {
         };
         for input in ["\n \n", "\r\r", "\n\n\n"] {
             let once = normalize_content(input, &config).content;
-            assert_eq!(once, "", "input {input:?}");
-            assert_eq!(normalize_content(&once, &config).content, once);
+            assert_eq!(
+                once, "",
+                "whitespace-only input must normalize to empty in one pass: {input:?}"
+            );
+            assert_eq!(
+                normalize_content(&once, &config).content,
+                once,
+                "a second pass over the normalized output must not change it: {input:?}"
+            );
         }
     }
 
@@ -510,14 +649,24 @@ mod tests {
     fn test_bom_does_not_block_leading_blank_removal() {
         let input = "\u{FEFF}\n\nfoo\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "\u{FEFF}foo\n");
+        assert_eq!(
+            result.content, "\u{FEFF}foo\n",
+            "leading blank lines after a BOM must be removed while the BOM stays: {input:?}, {result:?}"
+        );
         let problem = result
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LeadingBlankLines { count: 2 }));
-        assert_eq!(problem.map(|p| p.line), Some(1));
+        assert_eq!(
+            problem.map(|p| p.line),
+            Some(1),
+            "the removal of 2 leading blanks must be reported on line 1: {input:?}"
+        );
         let again = normalize_content(&result.content, &NormalizeConfig::default());
-        assert_eq!(again.content, result.content);
+        assert_eq!(
+            again.content, result.content,
+            "normalizing the output again must not change it: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -541,10 +690,19 @@ mod tests {
                 }
                 for input in inputs {
                     let first = normalize_content(input, &config);
-                    assert_eq!(first.content, "\u{FEFF}\n", "input {input:?}");
+                    assert_eq!(
+                        first.content, "\u{FEFF}\n",
+                        "a BOM with only blank content must normalize to a BOM and one newline: {input:?}"
+                    );
                     let second = normalize_content(&first.content, &config);
-                    assert_eq!(second.content, first.content, "input {input:?}");
-                    assert!(second.problems.is_empty(), "input {input:?}");
+                    assert_eq!(
+                        second.content, first.content,
+                        "a second pass over the BOM-only output must not change it: {input:?}"
+                    );
+                    assert!(
+                        second.problems.is_empty(),
+                        "a second pass over the BOM-only output must report no problems: {input:?}"
+                    );
                 }
             }
         }
@@ -558,25 +716,40 @@ mod tests {
         };
         let input = "\u{FEFF}```py\nx\n```\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "\u{FEFF}x\n");
-        assert!(result
-            .problems
-            .iter()
-            .any(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant) && p.line == 1));
+        assert_eq!(
+            result.content, "\u{FEFF}x\n",
+            "a fence on the first line after a BOM must be removed while the BOM stays: {input:?}, {result:?}"
+        );
+        assert!(
+            result
+                .problems
+                .iter()
+                .any(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant) && p.line == 1),
+            "the removed fence on line 1 must be reported as a code block remnant: {input:?}, {result:?}"
+        );
         let again = normalize_content(&result.content, &config);
-        assert_eq!(again.content, result.content);
+        assert_eq!(
+            again.content, result.content,
+            "normalizing the output again must not change it: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_remove_zwsp() {
         let input = "hello\u{200B}world\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "helloworld\n");
+        assert_eq!(
+            result.content, "helloworld\n",
+            "a zero width space must be removed: {input:?}, {result:?}"
+        );
     }
 
     fn assert_untouched_by_zero_width_removal(input: &str) {
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, input);
+        assert_eq!(
+            result.content, input,
+            "a kept invisible character must not be removed: {result:?}"
+        );
         assert!(
             !result
                 .problems
@@ -608,7 +781,10 @@ mod tests {
     fn test_secret_split_by_kept_zwj_is_still_detected() {
         let input = "password = \"hunter\u{200D}2hunter2\"\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, input);
+        assert_eq!(
+            result.content, input,
+            "the joiner inside the password must be kept: {input:?}, {result:?}"
+        );
         assert!(
             result
                 .problems
@@ -623,7 +799,10 @@ mod tests {
     fn test_markers_split_by_kept_invisible_characters_are_still_detected() {
         let input = "// TO\u{200D}DO: remove\nconsole\u{200C}.log(token);\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, input);
+        assert_eq!(
+            result.content, input,
+            "the joiner and non-joiner must be kept: {input:?}, {result:?}"
+        );
         let lines_of = |want: fn(&ProblemKind) -> bool| -> Vec<usize> {
             result
                 .problems
@@ -635,13 +814,13 @@ mod tests {
         assert_eq!(
             lines_of(|k| matches!(k, ProblemKind::TodoComment)),
             [1],
-            "{:?}",
+            "the TODO split by a joiner must be reported on line 1 only: {:?}",
             result.problems
         );
         assert_eq!(
             lines_of(|k| matches!(k, ProblemKind::DebugCode { .. })),
             [2],
-            "{:?}",
+            "console.log split by a non-joiner must be reported on line 2 only: {:?}",
             result.problems
         );
     }
@@ -659,9 +838,19 @@ mod tests {
         let input = "let role = \"\u{202E}user\";\n";
         let result = normalize_content(input, &NormalizeConfig::default());
         assert_eq!(result.content, input, "a detection never rewrites the file");
-        assert!(!result.has_changes());
-        assert_eq!(bidi_lines(&result.problems), [1]);
-        assert!(result.has_detection_problems());
+        assert!(
+            !result.has_changes(),
+            "a bidi control must not count as a change: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            bidi_lines(&result.problems),
+            [1],
+            "the bidi control must be reported on line 1: {input:?}, {result:?}"
+        );
+        assert!(
+            result.has_detection_problems(),
+            "a bidi control must count as a detection problem: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -678,8 +867,15 @@ mod tests {
     fn test_ignore_bidi_suppresses_and_keeps_the_record() {
         let input = "let role = \"\u{2066}user\u{2069}\"; // fini:ignore bidi\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(bidi_lines(&result.problems).is_empty());
-        assert_eq!(bidi_lines(&result.suppressed), [1]);
+        assert!(
+            bidi_lines(&result.problems).is_empty(),
+            "fini:ignore bidi must remove the bidi control from the reported problems: {input:?}, {result:?}"
+        );
+        assert_eq!(
+            bidi_lines(&result.suppressed),
+            [1],
+            "the suppressed bidi control must be recorded on line 1: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -690,13 +886,13 @@ mod tests {
         assert_eq!(
             result.problems.iter().filter(is_todo).count(),
             0,
-            "{:?}",
+            "a TODO split by U+200D must not stay reported after fini:ignore todo: {:?}",
             result.problems
         );
         assert_eq!(
             result.suppressed.iter().filter(is_todo).count(),
             1,
-            "{:?}",
+            "a TODO split by U+200D must be recorded once as suppressed: {:?}",
             result.suppressed
         );
     }
@@ -709,13 +905,16 @@ mod tests {
         };
         let input = "// TO\u{200B}DO: x\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, input);
+        assert_eq!(
+            result.content, input,
+            "a kept zero width space must not be removed: {input:?}, {result:?}"
+        );
         assert!(
             result
                 .problems
                 .iter()
                 .any(|p| matches!(p.kind, ProblemKind::TodoComment)),
-            "{:?}",
+            "a TODO split by a kept zero width space must still be reported: {:?}",
             result.problems
         );
     }
@@ -724,21 +923,30 @@ mod tests {
     fn test_remove_word_joiner() {
         let input = "a\u{2060}b\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "ab\n");
+        assert_eq!(
+            result.content, "ab\n",
+            "a word joiner must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_preserve_bom_at_file_start() {
         let input = "\u{FEFF}hello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "\u{FEFF}hello\n");
+        assert_eq!(
+            result.content, "\u{FEFF}hello\n",
+            "a BOM at the start of the file must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_remove_bom_in_middle_of_file() {
         let input = "hello\u{FEFF}world\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "helloworld\n");
+        assert_eq!(
+            result.content, "helloworld\n",
+            "a BOM in the middle of a line must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -749,7 +957,10 @@ mod tests {
         };
         let input = "hello\u{200B}world\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "hello\u{200B}world\n");
+        assert_eq!(
+            result.content, "hello\u{200B}world\n",
+            "a zero width space must be kept when removal is disabled: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -760,22 +971,33 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::ZeroWidthCharacter));
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 2);
+        assert!(
+            problem.is_some(),
+            "the removed zero width space must be reported: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            2,
+            "the zero width space must be reported on line 2: {input:?}"
+        );
     }
 
     #[test]
     fn test_multiple_zero_width_chars() {
         let input = "a\u{200B}b\u{2060}c\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "abc\n");
+        assert_eq!(
+            result.content, "abc\n",
+            "every zero width character must be removed: {input:?}, {result:?}"
+        );
         assert_eq!(
             result
                 .problems
                 .iter()
                 .filter(|p| matches!(p.kind, ProblemKind::ZeroWidthCharacter))
                 .count(),
-            2
+            2,
+            "each of the two zero width characters must be reported: {input:?}, {result:?}"
         );
     }
 
@@ -787,7 +1009,10 @@ mod tests {
         };
         let input = "line1\n\n\n\n\nline2\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "line1\n\n\nline2\n");
+        assert_eq!(
+            result.content, "line1\n\n\nline2\n",
+            "four blank lines must be cut to the limit of two: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -798,7 +1023,10 @@ mod tests {
         };
         let input = "line1\n\nline2\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "line1\n\nline2\n");
+        assert_eq!(
+            result.content, "line1\n\nline2\n",
+            "one blank line under a limit of two must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -809,7 +1037,10 @@ mod tests {
         };
         let input = "line1\n\n\nline2\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "line1\n\nline2\n");
+        assert_eq!(
+            result.content, "line1\n\nline2\n",
+            "two blank lines must be cut to the limit of one: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -820,14 +1051,20 @@ mod tests {
         };
         let input = "line1\n\nline2\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "a limit of zero must remove the blank line: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_no_limit_by_default() {
         let input = "line1\n\n\n\n\nline2\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\n\n\n\n\nline2\n");
+        assert_eq!(
+            result.content, "line1\n\n\n\n\nline2\n",
+            "blank lines must not be limited unless configured: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -842,12 +1079,21 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::ExcessiveBlankLines { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "excess blank lines must be reported: {input:?}"
+        );
         let ProblemKind::ExcessiveBlankLines { found, limit } = problem.unwrap().kind else {
             panic!("expected an ExcessiveBlankLines problem");
         };
-        assert_eq!(found, 3);
-        assert_eq!(limit, 1);
+        assert_eq!(
+            found, 3,
+            "the report must say 3 blank lines were found: {input:?}"
+        );
+        assert_eq!(
+            limit, 1,
+            "the report must carry the configured limit of 1: {input:?}"
+        );
     }
 
     #[test]
@@ -858,14 +1104,18 @@ mod tests {
         };
         let input = "a\n\n\n\nb\n\n\nc\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "a\n\nb\n\nc\n");
+        assert_eq!(
+            result.content, "a\n\nb\n\nc\n",
+            "each blank line group must be cut to the limit: {input:?}, {result:?}"
+        );
         assert_eq!(
             result
                 .problems
                 .iter()
                 .filter(|p| matches!(p.kind, ProblemKind::ExcessiveBlankLines { .. }))
                 .count(),
-            2
+            2,
+            "each of the two excessive groups must be reported: {input:?}, {result:?}"
         );
     }
 
@@ -877,7 +1127,10 @@ mod tests {
         };
         let input = "```rust\nfn main() {}\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "fn main() {}\n");
+        assert_eq!(
+            result.content, "fn main() {}\n",
+            "an opening code fence with a language must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -888,7 +1141,10 @@ mod tests {
         };
         let input = "fn main() {}\n```\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "fn main() {}\n");
+        assert_eq!(
+            result.content, "fn main() {}\n",
+            "a closing code fence must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -899,7 +1155,10 @@ mod tests {
         };
         let input = "```rust\nfn main() {}\n```\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "fn main() {}\n");
+        assert_eq!(
+            result.content, "fn main() {}\n",
+            "both fences around the code must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -910,14 +1169,20 @@ mod tests {
         };
         let input = "let s = \"use ```code``` blocks\";\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "let s = \"use ```code``` blocks\";\n");
+        assert_eq!(
+            result.content, "let s = \"use ```code``` blocks\";\n",
+            "backticks inside a string literal must not be treated as a fence: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_code_block_disabled_by_default() {
         let input = "```rust\nfn main() {}\n```\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "```rust\nfn main() {}\n```\n");
+        assert_eq!(
+            result.content, "```rust\nfn main() {}\n```\n",
+            "fences must be kept unless code block fixing is enabled: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -928,9 +1193,19 @@ mod tests {
         };
         for kept in ["\u{0c}```\n", "```\u{a0}\n"] {
             let result = normalize_content(kept, &config);
-            assert_eq!(result.content, kept);
-            assert!(result.problems.is_empty());
-            assert_eq!(normalize_content(&result.content, &config).content, kept);
+            assert_eq!(
+                result.content, kept,
+                "a fence padded by form feed or nbsp is not a fence and must be kept: {result:?}"
+            );
+            assert!(
+                result.problems.is_empty(),
+                "a kept fence-like line must report no problem: {result:?}"
+            );
+            assert_eq!(
+                normalize_content(&result.content, &config).content,
+                kept,
+                "normalizing a kept fence-like line again must not change it: {result:?}"
+            );
         }
         for fence in [
             "```rust\n",
@@ -941,15 +1216,28 @@ mod tests {
             "```rust\u{3000}\n",
         ] {
             let result = normalize_content(fence, &config);
-            assert_eq!(result.content, "");
-            assert!(result
-                .problems
-                .iter()
-                .any(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant)));
+            assert_eq!(
+                result.content, "",
+                "a fence padded only by space, tab or fullwidth space must be removed: {result:?}"
+            );
+            assert!(
+                result
+                    .problems
+                    .iter()
+                    .any(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant)),
+                "the removed padded fence must be reported as a code block remnant: {result:?}"
+            );
             let wrapped = format!("a\n{fence}b\n");
             let once = normalize_content(&wrapped, &config).content;
-            assert_eq!(once, "a\nb\n");
-            assert_eq!(normalize_content(&once, &config).content, once);
+            assert_eq!(
+                once, "a\nb\n",
+                "a fence between two lines must leave exactly those lines"
+            );
+            assert_eq!(
+                normalize_content(&once, &config).content,
+                once,
+                "removing a fence between two lines must be idempotent"
+            );
         }
     }
 
@@ -966,9 +1254,19 @@ mod tests {
             .iter()
             .filter(|p| matches!(p.kind, ProblemKind::CodeBlockRemnant))
             .collect();
-        assert_eq!(problems.len(), 2);
-        assert_eq!(problems[0].line, 2);
-        assert_eq!(problems[1].line, 4);
+        assert_eq!(
+            problems.len(),
+            2,
+            "the opening and closing fence must each be reported: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[0].line, 2,
+            "the opening fence must be reported on line 2: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[1].line, 4,
+            "the closing fence must be reported on line 4: {input:?}, {problems:?}"
+        );
     }
 
     #[test]
@@ -988,57 +1286,82 @@ mod tests {
     fn test_file_with_only_blank_lines() {
         let input = "\n\n\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "");
+        assert_eq!(
+            result.content, "",
+            "a file of only blank lines must become empty: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_whitespace_only_lines_at_start() {
         let input = "   \n\t\n  \t  \nhello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "leading whitespace-only lines must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_empty_file_unchanged() {
         let input = "";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "");
-        assert!(!result.has_changes());
+        assert_eq!(
+            result.content, "",
+            "an empty file must stay empty: {input:?}, {result:?}"
+        );
+        assert!(
+            !result.has_changes(),
+            "an empty file must report no change: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_zero_width_at_start_of_line() {
         let input = "\u{200B}hello\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "a zero width space at the start of a line must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_zero_width_at_end_of_line() {
         let input = "hello\u{200B}\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "a zero width space at the end of a line must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_bom_on_second_line_removed() {
         let input = "line1\n\u{FEFF}line2\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "line1\nline2\n");
+        assert_eq!(
+            result.content, "line1\nline2\n",
+            "a BOM that is not at the start of the file must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_consecutive_zero_width_chars() {
         let input = "a\u{200B}\u{2060}\u{FEFF}b\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.content, "ab\n");
+        assert_eq!(
+            result.content, "ab\n",
+            "consecutive zero width characters must all be removed: {input:?}, {result:?}"
+        );
         assert_eq!(
             result
                 .problems
                 .iter()
                 .filter(|p| matches!(p.kind, ProblemKind::ZeroWidthCharacter))
                 .count(),
-            3
+            3,
+            "each of the three consecutive characters must be reported: {input:?}, {result:?}"
         );
     }
 
@@ -1051,7 +1374,10 @@ mod tests {
         };
         let input = "hello\n\n\n\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "hello\n");
+        assert_eq!(
+            result.content, "hello\n",
+            "trailing blank lines must collapse to one final newline: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1062,16 +1388,27 @@ mod tests {
         };
         for ch in ['\u{0c}', '\u{a0}', '\u{2028}', '\u{85}'] {
             let leading = format!("{ch}\nfoo\n");
-            assert_eq!(normalize_content(&leading, &config).content, leading);
+            assert_eq!(
+                normalize_content(&leading, &config).content,
+                leading,
+                "a leading line with only a form feed or nbsp is not blank and must be kept"
+            );
             let bom_leading = format!("\u{feff}{leading}");
             assert_eq!(
                 normalize_content(&bom_leading, &config).content,
-                bom_leading
+                bom_leading,
+                "such a line after a BOM must be kept too"
             );
             let run = format!("a\n{ch}\n{ch}\n{ch}\nb\n");
             let result = normalize_content(&run, &config);
-            assert_eq!(result.content, run);
-            assert!(result.problems.is_empty());
+            assert_eq!(
+                result.content, run,
+                "a run of such lines must not be cut by the blank line limit: {result:?}"
+            );
+            assert!(
+                result.problems.is_empty(),
+                "kept form feed or nbsp lines must report no problem: {result:?}"
+            );
         }
     }
 
@@ -1083,15 +1420,28 @@ mod tests {
         };
         let input = "\u{3000}\n\u{3000}\na\n\u{3000}\n\u{3000}\n\u{3000}\nb\n";
         let once = normalize_content(input, &config).content;
-        assert_eq!(once, "a\n\nb\n");
-        assert_eq!(normalize_content(&once, &config).content, once);
+        assert_eq!(
+            once, "a\n\nb\n",
+            "fullwidth-only lines must count as blank and be cut to the limit: {input:?}"
+        );
+        assert_eq!(
+            normalize_content(&once, &config).content,
+            once,
+            "a second pass over the limited output must not change it: {input:?}"
+        );
     }
 
     #[test]
     fn test_fix_fullwidth_spaces_short_line_map_without_fullwidth_does_not_panic() {
         let (result, problems) = fix::fix_fullwidth_spaces("a\nb\nc\n", &[]);
-        assert_eq!(result, "a\nb\nc\n");
-        assert!(problems.is_empty());
+        assert_eq!(
+            result, "a\nb\nc\n",
+            "text without fullwidth spaces must come back unchanged with an empty line map"
+        );
+        assert!(
+            problems.is_empty(),
+            "text without fullwidth spaces must report no problem with an empty line map"
+        );
     }
 
     #[test]
@@ -1102,7 +1452,10 @@ mod tests {
         };
         let input = "a\n   \n\t\n  \nb\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "a\n\nb\n");
+        assert_eq!(
+            result.content, "a\n\nb\n",
+            "whitespace-only lines must count as blank for the limit: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1114,7 +1467,10 @@ mod tests {
         };
         let input = "\n\n\na\n\n\n\nb\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "a\n\nb\n");
+        assert_eq!(
+            result.content, "a\n\nb\n",
+            "leading blanks must be removed and later blank runs cut to the limit: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1125,7 +1481,10 @@ mod tests {
         };
         let input = "  ```rust\ncode\n  ```\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "code\n");
+        assert_eq!(
+            result.content, "code\n",
+            "indented fences must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1136,7 +1495,10 @@ mod tests {
         };
         let input = "```123\ncode\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "code\n");
+        assert_eq!(
+            result.content, "code\n",
+            "a fence whose language is digits must be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1147,7 +1509,10 @@ mod tests {
         };
         let input = "some text ```\ncode\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "some text ```\ncode\n");
+        assert_eq!(
+            result.content, "some text ```\ncode\n",
+            "backticks after other text on the line must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1158,7 +1523,10 @@ mod tests {
         };
         let input = "````rust\ncode\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "````rust\ncode\n");
+        assert_eq!(
+            result.content, "````rust\ncode\n",
+            "a four-backtick line is not a fence and must be kept: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1172,7 +1540,10 @@ mod tests {
         };
         let input = "\n\n```rust\nfn main() {\n    let x\u{200B} = 1;\n\n\n\n}\n```\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "fn main() {\n    let x = 1;\n\n}\n");
+        assert_eq!(
+            result.content, "fn main() {\n    let x = 1;\n\n}\n",
+            "leading blanks, fences, zero width and blank runs must all be fixed in one pass: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1184,11 +1555,20 @@ mod tests {
         };
         let input = "a\n\n```py\n\nb\n";
         let first = normalize_content(input, &config);
-        assert_eq!(first.content, "a\n\nb\n");
+        assert_eq!(
+            first.content, "a\n\nb\n",
+            "the fence and the blank it exposes must be cleaned in the first pass: {input:?}"
+        );
 
         let second = normalize_content(&first.content, &config);
-        assert!(!second.has_changes());
-        assert!(second.problems.is_empty());
+        assert!(
+            !second.has_changes(),
+            "a second pass must report no change: {input:?}"
+        );
+        assert!(
+            second.problems.is_empty(),
+            "a second pass must report no problem: {input:?}"
+        );
     }
 
     #[test]
@@ -1243,7 +1623,10 @@ mod tests {
         };
         let input = "```\u{200B}rust\ncode\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.content, "code\n");
+        assert_eq!(
+            result.content, "code\n",
+            "a fence with a zero width space inside must still be removed: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1258,12 +1641,18 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "a line of 121 characters must be reported at a limit of 120: {input:?}"
+        );
         let ProblemKind::LongLine { length, limit } = problem.unwrap().kind else {
             panic!("expected a LongLine problem");
         };
-        assert_eq!(length, 121);
-        assert_eq!(limit, 120);
+        assert_eq!(
+            length, 121,
+            "the report must carry the length 121: {input:?}"
+        );
+        assert_eq!(limit, 120, "the report must carry the limit 120: {input:?}");
     }
 
     #[test]
@@ -1278,7 +1667,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "a line exactly at the limit must not be reported: {input:?}"
+        );
     }
 
     #[test]
@@ -1294,9 +1686,19 @@ mod tests {
             .iter()
             .filter(|p| matches!(p.kind, ProblemKind::LongLine { .. }))
             .collect();
-        assert_eq!(problems.len(), 2);
-        assert_eq!(problems[0].line, 1);
-        assert_eq!(problems[1].line, 2);
+        assert_eq!(
+            problems.len(),
+            2,
+            "both long lines must be reported: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[0].line, 1,
+            "the first long line must be reported on line 1: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[1].line, 2,
+            "the second long line must be reported on line 2: {input:?}, {problems:?}"
+        );
     }
 
     #[test]
@@ -1311,12 +1713,18 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "41 multibyte characters must exceed a limit of 40: {input:?}"
+        );
         let ProblemKind::LongLine { length, limit } = problem.unwrap().kind else {
             panic!("expected a LongLine problem");
         };
-        assert_eq!(length, 41);
-        assert_eq!(limit, 40);
+        assert_eq!(
+            length, 41,
+            "the length must be counted in characters (41), not bytes: {input:?}"
+        );
+        assert_eq!(limit, 40, "the report must carry the limit 40: {input:?}");
     }
 
     #[test]
@@ -1342,14 +1750,20 @@ mod tests {
             .filter(|p| matches!(p.kind, ProblemKind::LongLine { .. }))
             .collect();
         assert_eq!(long_lines.len(), 1, "11 visible chars exceed the limit");
-        assert_eq!(long_lines[0].line, 1);
-        assert!(matches!(
-            long_lines[0].kind,
-            ProblemKind::LongLine {
-                length: 11,
-                limit: 10
-            }
-        ));
+        assert_eq!(
+            long_lines[0].line, 1,
+            "the long line must be reported on line 1"
+        );
+        assert!(
+            matches!(
+                long_lines[0].kind,
+                ProblemKind::LongLine {
+                    length: 11,
+                    limit: 10
+                }
+            ),
+            "the length must exclude the BOM (11 characters, limit 10)"
+        );
     }
 
     #[test]
@@ -1360,7 +1774,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::LongLine { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "line length must not be checked unless a limit is configured: {input:?}"
+        );
     }
 
     #[test]
@@ -1371,8 +1788,15 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::TodoComment));
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 1);
+        assert!(
+            problem.is_some(),
+            "a TODO in a line comment must be reported: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            1,
+            "the TODO must be reported on line 1: {input:?}"
+        );
     }
 
     #[test]
@@ -1383,8 +1807,15 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::FixmeComment));
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 1);
+        assert!(
+            problem.is_some(),
+            "a FIXME in a line comment must be reported: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            1,
+            "the FIXME must be reported on line 1: {input:?}"
+        );
     }
 
     #[test]
@@ -1395,7 +1826,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::TodoComment));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "a lowercase todo must be reported: {input:?}"
+        );
     }
 
     #[test]
@@ -1407,9 +1841,19 @@ mod tests {
             .iter()
             .filter(|p| matches!(p.kind, ProblemKind::TodoComment))
             .collect();
-        assert_eq!(problems.len(), 2);
-        assert_eq!(problems[0].line, 1);
-        assert_eq!(problems[1].line, 3);
+        assert_eq!(
+            problems.len(),
+            2,
+            "both TODOs must be reported: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[0].line, 1,
+            "the first TODO must be reported on line 1: {input:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[1].line, 3,
+            "the second TODO must be reported on line 3: {input:?}, {problems:?}"
+        );
     }
 
     #[test]
@@ -1424,7 +1868,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::TodoComment));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "a TODO must not be reported when todo detection is off: {input:?}"
+        );
     }
 
     #[test]
@@ -1439,7 +1886,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::FixmeComment));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "a FIXME must not be reported when fixme detection is off: {input:?}"
+        );
     }
 
     #[test]
@@ -1450,11 +1900,17 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::DebugCode { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "console.log must be reported as debug code: {input:?}"
+        );
         let ProblemKind::DebugCode { pattern } = &problem.unwrap().kind else {
             panic!("expected a DebugCode problem");
         };
-        assert_eq!(*pattern, "console.log");
+        assert_eq!(
+            *pattern, "console.log",
+            "the debug finding must name the console.log pattern: {input:?}"
+        );
     }
 
     #[test]
@@ -1469,7 +1925,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::DebugCode { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "console.error must be reported in strict debug mode: {input:?}"
+        );
     }
 
     #[test]
@@ -1480,7 +1939,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::DebugCode { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "console.error must not be reported without strict debug mode: {input:?}"
+        );
     }
 
     #[test]
@@ -1495,7 +1957,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::DebugCode { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "console.log must not be reported when debug detection is off: {input:?}"
+        );
     }
 
     #[test]
@@ -1506,7 +1971,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::SecretPattern { .. }));
-        assert!(problem.is_some());
+        assert!(
+            problem.is_some(),
+            "a quoted API key must be reported as a secret: {input:?}"
+        );
     }
 
     #[test]
@@ -1517,7 +1985,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::SecretPattern { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "an unquoted env var reference must not be reported as a secret: {input:?}"
+        );
     }
 
     #[test]
@@ -1532,7 +2003,10 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::SecretPattern { .. }));
-        assert!(problem.is_none());
+        assert!(
+            problem.is_none(),
+            "a secret must not be reported when secret detection is off: {input:?}"
+        );
     }
 
     #[test]
@@ -1547,9 +2021,12 @@ mod tests {
                     .problems
                     .iter()
                     .any(|p| p.kind == ProblemKind::FullWidthSpace && p.line == 1),
-                "{input:?}"
+                "the fullwidth space on line 1 must stay reported with or without a directive: {input:?}"
             );
-            assert!(result.suppressed.is_empty());
+            assert!(
+                result.suppressed.is_empty(),
+                "a fix kind must never land in the suppressed list: {input:?}, {result:?}"
+            );
         }
     }
 
@@ -1557,29 +2034,45 @@ mod tests {
     fn test_ignore_inline_suppresses_todo() {
         let input = "// TODO: fix this fini:ignore\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.problems.is_empty());
+        assert!(
+            result.problems.is_empty(),
+            "an inline fini:ignore must remove the TODO from the reported problems: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_next_line_suppresses_todo() {
         let input = "// fini:ignore-next-line\n// TODO: fix this\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.problems.is_empty());
+        assert!(
+            result.problems.is_empty(),
+            "ignore-next-line must remove the TODO on the next line from the reported problems: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_selective_debug() {
         let input = "console.log('test'); // fini:ignore debug\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert!(result.problems.is_empty());
+        assert!(
+            result.problems.is_empty(),
+            "fini:ignore debug must remove the console.log from the reported problems: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_selective_does_not_suppress_other() {
         let input = "console.log('test'); // TODO: fix fini:ignore debug\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.problems.len(), 1);
-        assert!(matches!(result.problems[0].kind, ProblemKind::TodoComment));
+        assert_eq!(
+            result.problems.len(),
+            1,
+            "only the TODO must remain after fini:ignore debug: {input:?}, {result:?}"
+        );
+        assert!(
+            matches!(result.problems[0].kind, ProblemKind::TodoComment),
+            "the remaining problem must be the TODO: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1587,16 +2080,30 @@ mod tests {
         let config = NormalizeConfig::default();
         let input = "# fini:ignore-next-line debug\nprint('hello') # TODO: later\n";
         let result = normalize_content(input, &config);
-        assert_eq!(result.problems.len(), 1);
-        assert!(matches!(result.problems[0].kind, ProblemKind::TodoComment));
+        assert_eq!(
+            result.problems.len(),
+            1,
+            "only the TODO must remain after ignore-next-line debug: {input:?}, {result:?}"
+        );
+        assert!(
+            matches!(result.problems[0].kind, ProblemKind::TodoComment),
+            "the remaining problem must be the TODO: {input:?}, {result:?}"
+        );
     }
 
     #[test]
     fn test_ignore_without_directive_still_detects() {
         let input = "// TODO: fix this\n";
         let result = normalize_content(input, &NormalizeConfig::default());
-        assert_eq!(result.problems.len(), 1);
-        assert!(matches!(result.problems[0].kind, ProblemKind::TodoComment));
+        assert_eq!(
+            result.problems.len(),
+            1,
+            "without a directive the TODO must be reported once: {input:?}, {result:?}"
+        );
+        assert!(
+            matches!(result.problems[0].kind, ProblemKind::TodoComment),
+            "the reported problem must be the TODO: {input:?}, {result:?}"
+        );
     }
 
     #[test]
@@ -1607,8 +2114,15 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::TodoComment));
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 4);
+        assert!(
+            problem.is_some(),
+            "the TODO must be reported even after leading blanks are removed: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            4,
+            "the TODO must keep its original line 4: {input:?}"
+        );
     }
 
     #[test]
@@ -1619,8 +2133,15 @@ mod tests {
             .problems
             .iter()
             .find(|p| p.kind == ProblemKind::FullWidthSpace);
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 3);
+        assert!(
+            problem.is_some(),
+            "the fullwidth space must be reported even after leading blanks are removed: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            3,
+            "the fullwidth space must keep its original line 3: {input:?}"
+        );
     }
 
     #[test]
@@ -1636,7 +2157,14 @@ mod tests {
             .problems
             .iter()
             .find(|p| matches!(p.kind, ProblemKind::TodoComment));
-        assert!(problem.is_some());
-        assert_eq!(problem.unwrap().line, 5);
+        assert!(
+            problem.is_some(),
+            "the TODO must be reported after a fence and blanks are removed: {input:?}"
+        );
+        assert_eq!(
+            problem.unwrap().line,
+            5,
+            "the TODO must keep its original line 5: {input:?}"
+        );
     }
 }

@@ -457,48 +457,85 @@ mod tests {
     fn test_todo_basic() {
         let content = "// TODO: fix this\n";
         let (todos, _) = todo_and_fixme(content);
-        assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0].line, 1);
+        assert_eq!(
+            todos.len(),
+            1,
+            "a TODO comment must be reported exactly once: {content:?}"
+        );
+        assert_eq!(
+            todos[0].line, 1,
+            "the TODO must be reported on line 1: {content:?}"
+        );
     }
 
     #[test]
     fn test_todo_case_insensitive() {
         let content = "// todo: fix\n";
-        assert_eq!(todo_and_fixme(content).0.len(), 1);
+        assert_eq!(
+            todo_and_fixme(content).0.len(),
+            1,
+            "a lowercase todo must still be reported: {content:?}"
+        );
         let content = "// Todo fix\n";
-        assert_eq!(todo_and_fixme(content).0.len(), 1);
+        assert_eq!(
+            todo_and_fixme(content).0.len(),
+            1,
+            "a mixed-case Todo must still be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_todo_requires_word_boundary() {
         let content = "use todoist;\n";
-        assert!(todo_and_fixme(content).0.is_empty());
+        assert!(
+            todo_and_fixme(content).0.is_empty(),
+            "todo inside a longer word must not be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_fixme_detected() {
         let content = "# FIXME: broken\n";
         let (_, fixmes) = todo_and_fixme(content);
-        assert_eq!(fixmes.len(), 1);
+        assert_eq!(
+            fixmes.len(),
+            1,
+            "a FIXME comment must be reported exactly once: {content:?}"
+        );
     }
 
     #[test]
     fn test_todo_and_fixme_single_pass_separates_kinds() {
         let content = "// TODO: first\n// FIXME: second\n// TODO: third\n";
         let (todos, fixmes) = todo_and_fixme(content);
-        assert_eq!(todos.iter().map(|p| p.line).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!(fixmes.iter().map(|p| p.line).collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            todos.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [1, 3],
+            "the TODOs must be reported on lines 1 and 3 only: {content:?}"
+        );
+        assert_eq!(
+            fixmes.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [2],
+            "the FIXME must be reported on line 2 only: {content:?}"
+        );
     }
 
     #[test]
     fn test_issue_95_directive_kind_list_not_detected_as_marker() {
         let content = "// fini:ignore-next-line todo\n";
         let (todos, _) = todo_and_fixme(content);
-        assert!(todos.is_empty());
+        assert!(
+            todos.is_empty(),
+            "a todo kind in an ignore-next-line list must not count as a TODO marker: {content:?}"
+        );
 
         let content = "// TODO: x fini:ignore todo\n";
         let (todos, _) = todo_and_fixme(content);
-        assert_eq!(todos.len(), 1);
+        assert_eq!(
+            todos.len(),
+            1,
+            "a real TODO before a fini:ignore todo list must still be reported: {content:?}"
+        );
     }
 
     #[test]
@@ -511,8 +548,15 @@ mod tests {
 
         let content = "# FIX\u{200E}ME later\n";
         let (todos, fixmes) = todo_and_fixme(content);
-        assert!(todos.is_empty());
-        assert_eq!(fixmes.len(), 1);
+        assert!(
+            todos.is_empty(),
+            "FIXME split by U+200E must not be reported as a TODO: {content:?}"
+        );
+        assert_eq!(
+            fixmes.len(),
+            1,
+            "FIXME split by U+200E must still be reported once: {content:?}"
+        );
     }
 
     #[test]
@@ -540,22 +584,40 @@ mod tests {
     fn test_issue_277_marker_followed_by_right_to_left_mark() {
         let content = "# FIXME\u{200F}: later\n";
         let (_, fixmes) = todo_and_fixme(content);
-        assert_eq!(fixmes.len(), 1);
+        assert_eq!(
+            fixmes.len(),
+            1,
+            "a FIXME followed by U+200F before the colon must still be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_issue_277_strict_debug_pattern_split_by_invisible_character() {
         let content = "console\u{200C}.error(token);\n";
-        assert!(debug_problems(content, false).is_empty());
-        assert_eq!(debug_problems(content, true).len(), 1);
+        assert!(
+            debug_problems(content, false).is_empty(),
+            "console.error split by U+200C must stay unreported without strict mode: {content:?}"
+        );
+        assert_eq!(
+            debug_problems(content, true).len(),
+            1,
+            "console.error split by U+200C must be reported once in strict mode: {content:?}"
+        );
     }
 
     #[test]
     fn test_bidi_controls_are_reported_per_line() {
         let content = "plain\n/* \u{202E} } \u{2066}if (isAdmin)\u{2069} \u{2066} begin */\nplain\nx = \"\u{202B}\"\n";
         let problems = detect_bidi_controls(content, &identity_line_map(content));
-        assert_eq!(problems.iter().map(|p| p.line).collect::<Vec<_>>(), [2, 4]);
-        assert!(problems.iter().all(|p| p.kind == ProblemKind::BidiControl));
+        assert_eq!(
+            problems.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [2, 4],
+            "bidi controls must be reported on lines 2 and 4 only: {content:?}, {problems:?}"
+        );
+        assert!(
+            problems.iter().all(|p| p.kind == ProblemKind::BidiControl),
+            "every problem here must be a BidiControl: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
@@ -574,97 +636,169 @@ mod tests {
     #[test]
     fn test_marks_and_neighbouring_code_points_are_not_bidi_controls() {
         let content = "a\u{200E}b\u{200F}c\u{061C}d\u{2029}e\u{202F}f\u{2065}g\u{206A}h\n";
-        assert!(detect_bidi_controls(content, &identity_line_map(content)).is_empty());
+        assert!(
+            detect_bidi_controls(content, &identity_line_map(content)).is_empty(),
+            "marks and code points next to the bidi ranges must not be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_issue_277_debug_pattern_split_by_invisible_character() {
         let content = "console\u{200C}.log(token);\n";
         let problems = debug_problems(content, false);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::DebugCode { pattern } if *pattern == "console.log"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "console.log split by U+200C must be reported once: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::DebugCode { pattern } if *pattern == "console.log"
+            ),
+            "the split console.log must be reported as the console.log pattern: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_debug_console_log() {
         let content = "console.log('test');\n";
         let problems = debug_problems(content, false);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::DebugCode { pattern } if *pattern == "console.log"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "console.log must be reported once: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::DebugCode { pattern } if *pattern == "console.log"
+            ),
+            "the finding must name the console.log pattern: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_debug_dbg_macro() {
         let content = "dbg!(value);\n";
         let problems = debug_problems(content, false);
-        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems.len(),
+            1,
+            "dbg! must be reported once: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_debug_strict_includes_console_error() {
         let content = "console.error('fail');\n";
-        assert!(debug_problems(content, false).is_empty());
-        assert_eq!(debug_problems(content, true).len(), 1);
+        assert!(
+            debug_problems(content, false).is_empty(),
+            "console.error must not be reported without strict mode: {content:?}"
+        );
+        assert_eq!(
+            debug_problems(content, true).len(),
+            1,
+            "console.error must be reported once in strict mode: {content:?}"
+        );
     }
 
     #[test]
     fn test_debug_strict_includes_eprintln() {
         let content = "eprintln!(\"fail\");\n";
-        assert!(debug_problems(content, false).is_empty());
-        assert_eq!(debug_problems(content, true).len(), 1);
+        assert!(
+            debug_problems(content, false).is_empty(),
+            "eprintln! must not be reported without strict mode: {content:?}"
+        );
+        assert_eq!(
+            debug_problems(content, true).len(),
+            1,
+            "eprintln! must be reported once in strict mode: {content:?}"
+        );
     }
 
     #[test]
     fn test_debug_print_requires_word_boundary() {
         let content = "sprint(x);\n";
-        assert!(debug_problems(content, false).is_empty());
+        assert!(
+            debug_problems(content, false).is_empty(),
+            "print( at the end of sprint( must not be reported: {content:?}"
+        );
         let content = "pprint(x);\n";
-        assert!(debug_problems(content, false).is_empty());
+        assert!(
+            debug_problems(content, false).is_empty(),
+            "print( at the end of pprint( must not be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_debug_left_boundary_is_character_based() {
         let debug = |content: &str, strict: bool| debug_problems(content, strict);
-        assert!(debug("éprintln!(\"x\");\n", false).is_empty());
-        assert!(debug("値print(x)\n", false).is_empty());
-        assert!(debug("_println!(\"x\");\n", false).is_empty());
+        assert!(
+            debug("éprintln!(\"x\");\n", false).is_empty(),
+            "println! after an accented letter must not be reported"
+        );
+        assert!(
+            debug("値print(x)\n", false).is_empty(),
+            "print( after a CJK character must not be reported"
+        );
+        assert!(
+            debug("_println!(\"x\");\n", false).is_empty(),
+            "println! after an underscore must not be reported"
+        );
         for content in [
             "(println!(\"x\");\n",
             "  println!(\"x\");\n",
             "println!(\"x\");\n",
         ] {
-            assert_eq!(debug(content, false).len(), 1, "{content:?}");
+            assert_eq!(
+                debug(content, false).len(),
+                1,
+                "println! after a paren, a space or the line start must be reported once: {content:?}"
+            );
         }
         let problems = debug("eprintln!(\"x\");\n", true);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::DebugCode { pattern } if *pattern == "eprintln!"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "eprintln! in strict mode must be reported once, not also as println!: {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::DebugCode { pattern } if *pattern == "eprintln!"
+            ),
+            "the strict finding must name the eprintln! pattern: {problems:?}"
+        );
     }
 
     #[test]
     fn test_secret_bearer_token() {
         let content = "Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::SecretPattern { hint } if *hint == "bearer token"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "a Bearer token must be reported once: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::SecretPattern { hint } if *hint == "bearer token"
+            ),
+            "the finding must be the bearer token hint: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_secret_github_token() {
         let content = "token = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn\"\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems.len(),
+            1,
+            "a GitHub token must be reported once: {content:?}, {problems:?}"
+        );
     }
 
     // Quoted so each input matches the "hardcoded secret" regex; only a skip pattern inside the
@@ -675,14 +809,20 @@ mod tests {
             "api_key = \"os.environ.API_KEY\"\n",
             "password = \"getenv.PASSWORD\"\n",
         ] {
-            assert!(secret_problems(content).is_empty(), "{content:?}");
+            assert!(
+                secret_problems(content).is_empty(),
+                "an env var reference value must be skipped: {content:?}"
+            );
         }
     }
 
     #[test]
     fn test_secret_skip_quoted_env_reference() {
         let content = "api_key = \"process.env.API_KEY\"\n";
-        assert!(secret_problems(content).is_empty());
+        assert!(
+            secret_problems(content).is_empty(),
+            "a quoted process.env reference must be skipped: {content:?}"
+        );
     }
 
     #[test]
@@ -693,7 +833,10 @@ mod tests {
             "api_key = \"{{API_TOKEN}}\"\n",
             "api_key = \"ENV[API_TOKEN]\"\n",
         ] {
-            assert!(secret_problems(content).is_empty(), "{content:?}");
+            assert!(
+                secret_problems(content).is_empty(),
+                "a placeholder value must not be reported: {content:?}"
+            );
             assert!(
                 SECRET_PATTERNS.iter().all(|p| !p.regex.is_match(content)),
                 "placeholder now matches a secret regex, so only the skip list hides it: {content:?}"
@@ -705,14 +848,22 @@ mod tests {
     fn test_bearer_with_line_separator_masked_and_detected() {
         let content = "Authorization: Bearer\u{2028}abcdefghijklmnopqrstuvwx\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::SecretPattern { hint } if *hint == "bearer token"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "a bearer token after U+2028 must be reported once: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::SecretPattern { hint } if *hint == "bearer token"
+            ),
+            "the finding must be the bearer token hint: {content:?}, {problems:?}"
+        );
         assert_eq!(
             mask_secret_lines(content),
-            "[line masked: potential bearer token]\n"
+            "[line masked: potential bearer token]\n",
+            "masking must replace the whole line with the bearer token mask: {content:?}"
         );
     }
 
@@ -720,68 +871,109 @@ mod tests {
     fn test_secret_skipped_match_does_not_shadow_later_secret() {
         let content = "api_key = \"process.env.API_KEY\", password = \"hunter2hunter2\"\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::SecretPattern { hint } if *hint == "hardcoded secret"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "a skipped env reference must not hide the later password: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::SecretPattern { hint } if *hint == "hardcoded secret"
+            ),
+            "the surviving finding must be the hardcoded secret: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_secret_trailing_comment_does_not_bypass_detection() {
         let content = "password = \"hunter2hunter2\"  # ${\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::SecretPattern { hint } if *hint == "hardcoded secret"
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "a ${{ in a trailing comment must not hide the password: {content:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::SecretPattern { hint } if *hint == "hardcoded secret"
+            ),
+            "the password finding must be the hardcoded secret hint: {content:?}, {problems:?}"
+        );
 
         let content = "aws_access_key_id = \"AKIAQWERTYUIOPASDFGH\"  // {{\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems.len(),
+            1,
+            "a {{ in a trailing comment must not hide the AWS key: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_secret_trailing_comment_still_masked() {
         let masked = mask_secret_lines("password = \"hunter2hunter2\"  # ${\n");
-        assert!(!masked.contains("hunter2hunter2"));
-        assert!(masked.contains("[line masked: potential hardcoded secret]"));
+        assert!(
+            !masked.contains("hunter2hunter2"),
+            "the password must not survive masking: {masked:?}"
+        );
+        assert!(
+            masked.contains("[line masked: potential hardcoded secret]"),
+            "the line must be replaced by the hardcoded secret mask: {masked:?}"
+        );
     }
 
     #[test]
     fn test_line_length_under_limit() {
         let content = "short\n";
-        assert!(check_line_length(content, 80, &identity_line_map(content)).is_empty());
+        assert!(
+            check_line_length(content, 80, &identity_line_map(content)).is_empty(),
+            "a line under the limit must not be reported: {content:?}"
+        );
     }
 
     #[test]
     fn test_line_length_at_limit() {
         let line = format!("{}\n", "a".repeat(80));
-        assert!(check_line_length(&line, 80, &identity_line_map(&line)).is_empty());
+        assert!(
+            check_line_length(&line, 80, &identity_line_map(&line)).is_empty(),
+            "a line exactly at the limit must not be reported: {line:?}"
+        );
     }
 
     #[test]
     fn test_line_length_over_limit() {
         let line = format!("{}\n", "a".repeat(81));
         let problems = check_line_length(&line, 80, &identity_line_map(&line));
-        assert_eq!(problems.len(), 1);
-        assert!(matches!(
-            &problems[0].kind,
-            ProblemKind::LongLine {
-                length: 81,
-                limit: 80
-            }
-        ));
+        assert_eq!(
+            problems.len(),
+            1,
+            "a line one over the limit must be reported once: {line:?}, {problems:?}"
+        );
+        assert!(
+            matches!(
+                &problems[0].kind,
+                ProblemKind::LongLine {
+                    length: 81,
+                    limit: 80
+                }
+            ),
+            "the finding must carry length 81 and limit 80: {line:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_line_length_multibyte_shortcut() {
         let line = "ああああああ\n";
-        assert!(check_line_length(line, 6, &identity_line_map(line)).is_empty());
+        assert!(
+            check_line_length(line, 6, &identity_line_map(line)).is_empty(),
+            "six multibyte chars must fit a limit of 6 although they exceed it in bytes: {line:?}"
+        );
         assert_eq!(
             check_line_length(line, 5, &identity_line_map(line)).len(),
-            1
+            1,
+            "six multibyte chars must exceed a limit of 5: {line:?}"
         );
     }
 
@@ -789,16 +981,29 @@ mod tests {
     fn test_multiple_debug_on_same_line_reports_first() {
         let content = "console.log(dbg!(x));\n";
         let problems = debug_problems(content, false);
-        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems.len(),
+            1,
+            "two debug patterns on one line must give one problem: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_mask_secret_lines_masks_matching_line() {
         let content = "password = \"supersecret123\"\nclean line\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("supersecret123"));
-        assert!(masked.contains("[line masked: potential hardcoded secret]"));
-        assert!(masked.contains("clean line\n"));
+        assert!(
+            !masked.contains("supersecret123"),
+            "the secret value must not survive masking: {content:?}, {masked:?}"
+        );
+        assert!(
+            masked.contains("[line masked: potential hardcoded secret]"),
+            "the matching line must be replaced by the mask text: {content:?}, {masked:?}"
+        );
+        assert!(
+            masked.contains("clean line\n"),
+            "a clean neighbouring line must be kept as is: {content:?}, {masked:?}"
+        );
     }
 
     #[test]
@@ -812,7 +1017,10 @@ mod tests {
                 !masked.contains("abcd1234"),
                 "leaked in {content:?}: {masked:?}"
             );
-            assert!(masked.contains("[line masked: potential hardcoded secret]"));
+            assert!(
+                masked.contains("[line masked: potential hardcoded secret]"),
+                "a dotenv secret line must be replaced by the mask text: {content:?}, {masked:?}"
+            );
         }
     }
 
@@ -835,24 +1043,46 @@ mod tests {
         // Unquoted, so it never matches the "hardcoded secret" value pattern in
         // the first place — this is not exercising skip-pattern behavior.
         let content = "password = process.env.PASSWORD\n";
-        assert_eq!(mask_secret_lines(content), content);
+        assert_eq!(
+            mask_secret_lines(content),
+            content,
+            "a line that matches no secret pattern must be returned unchanged: {content:?}"
+        );
     }
 
     #[test]
     fn test_mask_secret_lines_masks_even_when_skip_pattern_present() {
         let content = "api_key = \"process.env.API_KEY\"\n";
-        assert!(secret_problems(content).is_empty());
+        assert!(
+            secret_problems(content).is_empty(),
+            "detection must skip the env reference here: {content:?}"
+        );
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("process.env.API_KEY"));
-        assert!(masked.contains("[line masked: potential hardcoded secret]"));
+        assert!(
+            !masked.contains("process.env.API_KEY"),
+            "masking must still hide a value that detection skips: {content:?}, {masked:?}"
+        );
+        assert!(
+            masked.contains("[line masked: potential hardcoded secret]"),
+            "masking must still replace the line with the mask text: {content:?}, {masked:?}"
+        );
     }
 
     #[test]
     fn test_mask_secret_lines_masks_secret_split_by_zero_width() {
         let masked = mask_secret_lines("password = \"hunter\u{200B}2hunter2\"\n");
-        assert!(!masked.contains("hunter\u{200B}2hunter2"));
-        assert!(!masked.contains("hunter2hunter2"));
-        assert!(masked.contains("[line masked: potential hardcoded secret]"));
+        assert!(
+            !masked.contains("hunter\u{200B}2hunter2"),
+            "the secret with U+200B must not survive masking: {masked:?}"
+        );
+        assert!(
+            !masked.contains("hunter2hunter2"),
+            "the secret with U+200B removed must not appear either: {masked:?}"
+        );
+        assert!(
+            masked.contains("[line masked: potential hardcoded secret]"),
+            "the line must be replaced by the hardcoded secret mask: {masked:?}"
+        );
     }
 
     const MASKED_KEY_LINE: &str = "[line masked: potential private key]";
@@ -881,8 +1111,14 @@ mod tests {
         let content =
             "-----BEGIN PRIVATE KEY-----\r\nFAKEBODY0001\r\n-----END PRIVATE KEY-----\r\nafter\r\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("FAKEBODY"), "{masked:?}");
-        assert!(masked.ends_with("after\r\n"), "{masked:?}");
+        assert!(
+            !masked.contains("FAKEBODY"),
+            "the CRLF key body must be masked: {masked:?}"
+        );
+        assert!(
+            masked.ends_with("after\r\n"),
+            "the line after the key block must keep its CRLF ending: {masked:?}"
+        );
     }
 
     #[test]
@@ -890,7 +1126,8 @@ mod tests {
         let masked = mask_secret_lines("-----BEGIN PRIVATE KEY-----\nFAKEBODY0001\nFAKEBODY0002");
         assert_eq!(
             masked,
-            format!("{MASKED_KEY_LINE}\n{MASKED_KEY_LINE}\n{MASKED_KEY_LINE}")
+            format!("{MASKED_KEY_LINE}\n{MASKED_KEY_LINE}\n{MASKED_KEY_LINE}"),
+            "an unterminated key block must be masked to the end of the file: {masked:?}"
         );
     }
 
@@ -900,7 +1137,8 @@ mod tests {
             "key = \"-----BEGIN PRIVATE KEY-----\\nFAKE\\n-----END PRIVATE KEY-----\"\nafter\n";
         assert_eq!(
             mask_secret_lines(content),
-            format!("{MASKED_KEY_LINE}\nafter\n")
+            format!("{MASKED_KEY_LINE}\nafter\n"),
+            "a single-line key literal must be masked without swallowing the next line: {content:?}"
         );
     }
 
@@ -909,8 +1147,14 @@ mod tests {
         let content =
             "-----BEGIN PRIVATE KEY-----\nFAKEBODY0001\n-----END PRI\u{200D}VATE KEY-----\nafter\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("FAKEBODY"), "{masked:?}");
-        assert!(masked.ends_with("after\n"), "{masked:?}");
+        assert!(
+            !masked.contains("FAKEBODY"),
+            "the key body must be masked: {masked:?}"
+        );
+        assert!(
+            masked.ends_with("after\n"),
+            "an END line split by U+200D must still close the block so the next line survives: {masked:?}"
+        );
     }
 
     #[test]
@@ -919,9 +1163,19 @@ mod tests {
             -----END RSA PRIVATE KEY----------BEGIN RSA PRIVATE KEY-----\n\
             FAKEBODY0002\n-----END RSA PRIVATE KEY-----\nafter\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("FAKEBODY"), "{masked:?}");
-        assert_eq!(masked.matches(MASKED_KEY_LINE).count(), 5, "{masked:?}");
-        assert!(masked.ends_with("]\nafter\n"), "{masked:?}");
+        assert!(
+            !masked.contains("FAKEBODY"),
+            "no body of either key block may survive: {masked:?}"
+        );
+        assert_eq!(
+            masked.matches(MASKED_KEY_LINE).count(),
+            5,
+            "the five key-block lines must all be masked: {masked:?}"
+        );
+        assert!(
+            masked.ends_with("]\nafter\n"),
+            "the line after the second block must be kept: {masked:?}"
+        );
     }
 
     #[test]
@@ -930,8 +1184,14 @@ mod tests {
             MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n\
             -----END PRIVATE KEY-----\nx\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("MIIEvQ"), "{masked:?}");
-        assert!(masked.ends_with("]\nx\n"), "{masked:?}");
+        assert!(
+            !masked.contains("MIIEvQ"),
+            "the key body after a BEGIN split by a vertical tab must be masked: {masked:?}"
+        );
+        assert!(
+            masked.ends_with("]\nx\n"),
+            "the line after the block must be kept: {masked:?}"
+        );
     }
 
     #[test]
@@ -940,9 +1200,20 @@ mod tests {
             between\n\
             -----BEGIN RSA PRIVATE KEY-----\nFAKEBODY0002\n-----END RSA PRIVATE KEY-----\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("FAKEBODY"), "{masked:?}");
-        assert_eq!(masked.matches("between\n").count(), 1, "{masked:?}");
-        assert_eq!(masked.matches(MASKED_KEY_LINE).count(), 6, "{masked:?}");
+        assert!(
+            !masked.contains("FAKEBODY"),
+            "no body of either key block may survive: {masked:?}"
+        );
+        assert_eq!(
+            masked.matches("between\n").count(),
+            1,
+            "the text between the two blocks must be kept exactly once: {masked:?}"
+        );
+        assert_eq!(
+            masked.matches(MASKED_KEY_LINE).count(),
+            6,
+            "all six key-block lines must be masked: {masked:?}"
+        );
     }
 
     fn secret_hints(content: &str) -> Vec<&'static str> {
@@ -981,7 +1252,11 @@ mod tests {
             ("DB_PASSWORD=abcd1234efgh5678", "hardcoded secret"),
             ("{ \"password\": \"hunter2hunter2\" }", "hardcoded secret"),
         ] {
-            assert_eq!(secret_hints(&format!("{line}\n")), [hint], "{line}");
+            assert_eq!(
+                secret_hints(&format!("{line}\n")),
+                [hint],
+                "this secret shape must be reported with exactly the expected hint: {line}"
+            );
         }
     }
 
@@ -1037,7 +1312,10 @@ mod tests {
     #[test]
     fn test_placeholder_value_is_still_masked_in_diffs() {
         let masked = mask_secret_lines("API_KEY=changeme123\n");
-        assert!(!masked.contains("changeme123"), "{masked:?}");
+        assert!(
+            !masked.contains("changeme123"),
+            "a placeholder value must still be masked in diff output: {masked:?}"
+        );
     }
 
     #[test]
@@ -1045,8 +1323,14 @@ mod tests {
         let content = "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEBODY0001\n\
             -----END OPENSSH PRIVATE KEY-----\nafter\n";
         let masked = mask_secret_lines(content);
-        assert!(!masked.contains("FAKEBODY"), "{masked:?}");
-        assert!(masked.ends_with("]\nafter\n"), "{masked:?}");
+        assert!(
+            !masked.contains("FAKEBODY"),
+            "the OpenSSH key body must be masked: {masked:?}"
+        );
+        assert!(
+            masked.ends_with("]\nafter\n"),
+            "the line after the OpenSSH key block must be kept: {masked:?}"
+        );
     }
 
     #[test]
@@ -1057,11 +1341,18 @@ mod tests {
             "auto_fixme: x\n",
         ] {
             let (todos, fixmes) = todo_and_fixme(content);
-            assert!(todos.is_empty() && fixmes.is_empty(), "{content:?}");
+            assert!(
+                todos.is_empty() && fixmes.is_empty(),
+                "a marker glued to a word on its left must not be reported: {content:?}"
+            );
         }
         for content in ["//TODO: x\n", "#TODO x\n", "/*TODO x */\n"] {
             let (todos, _) = todo_and_fixme(content);
-            assert_eq!(todos.len(), 1, "{content:?}");
+            assert_eq!(
+                todos.len(),
+                1,
+                "a marker right after a comment opener must be reported once: {content:?}"
+            );
         }
     }
 
@@ -1086,7 +1377,10 @@ mod tests {
                 "U+{:04X} leaked: {masked}",
                 u32::from(c)
             );
-            assert!(masked.contains("[line masked: potential"));
+            assert!(
+                masked.contains("[line masked: potential"),
+                "the line must be replaced by the mask text even when an invisible splits the token: {line:?}, {masked:?}"
+            );
         }
     }
 
@@ -1103,7 +1397,10 @@ mod tests {
                 "U+{:04X} leaked: {masked}",
                 u32::from(c)
             );
-            assert!(masked.contains("[line masked: potential"));
+            assert!(
+                masked.contains("[line masked: potential"),
+                "the line must be replaced by the mask text even when a control char splits the token: {line:?}, {masked:?}"
+            );
             let problems = secret_problems(&line);
             assert_eq!(problems.len(), 1, "U+{:04X} not detected", u32::from(c));
         }
@@ -1124,40 +1421,88 @@ mod tests {
     fn test_detect_secret_patterns_sees_through_invisibles_with_correct_line() {
         let content = "ok\naws_access_key_id = AKIA\u{00AD}ABCDEFGHIJKLMNOP\n";
         let problems = secret_problems(content);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].line, 2);
+        assert_eq!(
+            problems.len(),
+            1,
+            "an AWS key split by a soft hyphen must be reported once: {content:?}, {problems:?}"
+        );
+        assert_eq!(
+            problems[0].line, 2,
+            "the AWS key finding must be on line 2: {content:?}, {problems:?}"
+        );
     }
 
     #[test]
     fn test_mask_secret_lines_preserves_missing_eof_newline() {
         let content = "token = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn\"";
         let masked = mask_secret_lines(content);
-        assert!(!masked.ends_with('\n'));
-        assert!(!masked.contains("ghp_"));
+        assert!(
+            !masked.ends_with('\n'),
+            "masking must not add a newline the input lacked: {content:?}, {masked:?}"
+        );
+        assert!(
+            !masked.contains("ghp_"),
+            "the token must not survive masking: {content:?}, {masked:?}"
+        );
     }
 
     #[test]
     fn test_is_valid_marker_boundaries() {
-        assert!(is_valid_marker("// TODO: fix", "TODO"));
-        assert!(is_valid_marker("// TODO fix", "TODO"));
-        assert!(is_valid_marker("// TODO\ttab", "TODO"));
-        assert!(is_valid_marker("// TODO(me)", "TODO"));
-        assert!(is_valid_marker("TODO", "TODO"));
-        assert!(!is_valid_marker("TODOLIST", "TODO"));
+        assert!(
+            is_valid_marker("// TODO: fix", "TODO"),
+            "a marker after a comment opener and a colon must be valid"
+        );
+        assert!(
+            is_valid_marker("// TODO fix", "TODO"),
+            "a marker followed by a space must be valid"
+        );
+        assert!(
+            is_valid_marker("// TODO\ttab", "TODO"),
+            "a marker followed by a tab must be valid"
+        );
+        assert!(
+            is_valid_marker("// TODO(me)", "TODO"),
+            "a marker followed by an opening paren must be valid"
+        );
+        assert!(
+            is_valid_marker("TODO", "TODO"),
+            "a marker that is the whole line must be valid"
+        );
+        assert!(
+            !is_valid_marker("TODOLIST", "TODO"),
+            "a marker that is a prefix of a longer word must not be valid"
+        );
     }
 
     #[test]
     fn test_issue_75() {
-        assert!(is_valid_marker("TODOLIST TODO: fix", "TODO"));
+        assert!(
+            is_valid_marker("TODOLIST TODO: fix", "TODO"),
+            "a standalone TODO after TODOLIST must be a valid marker"
+        );
 
         let content = "// TODOLIST TODO: fix this\n";
         let (todos, _) = todo_and_fixme(content);
-        assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0].line, 1);
+        assert_eq!(
+            todos.len(),
+            1,
+            "a TODO after TODOLIST must be reported once: {content:?}"
+        );
+        assert_eq!(
+            todos[0].line, 1,
+            "the TODO after TODOLIST must be reported on line 1: {content:?}"
+        );
 
         let content = "// FIXMELIST FIXME: broken\n";
         let (_, fixmes) = todo_and_fixme(content);
-        assert_eq!(fixmes.len(), 1);
-        assert_eq!(fixmes[0].line, 1);
+        assert_eq!(
+            fixmes.len(),
+            1,
+            "a FIXME after FIXMELIST must be reported once: {content:?}"
+        );
+        assert_eq!(
+            fixmes[0].line, 1,
+            "the FIXME after FIXMELIST must be reported on line 1: {content:?}"
+        );
     }
 }
