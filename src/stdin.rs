@@ -2,11 +2,11 @@ use std::io::{self, IsTerminal, Write};
 
 use crate::colors::Colors;
 use crate::exit::Exit;
-use crate::normalize::{normalize_content, NormalizeConfig, FIX_KIND_IGNORE_HINT};
+use crate::normalize::{FIX_KIND_IGNORE_HINT, NormalizeConfig, normalize_content};
 use crate::output::{
     print_check_report_to, print_problems_to, warn_suppressed_security_detections,
 };
-use crate::read_gate::{read_gated, SkipReason};
+use crate::read_gate::{SkipReason, read_gated};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StdinOptions {

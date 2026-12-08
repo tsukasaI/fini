@@ -1,5 +1,5 @@
-use ignore::overrides::{Override, OverrideBuilder};
 use ignore::WalkBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
