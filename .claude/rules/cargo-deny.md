@@ -1,13 +1,14 @@
 # cargo-deny
 
-`cargo deny check` cannot run locally in Claude Code sessions: the command
-guard refuses `cargo deny` (even `--version`), so a change to `deny.toml`
-or to the dependency tree (`Cargo.toml`, `Cargo.lock`) is checked only by
-the `deny` job in `.github/workflows/ci.yaml` (#336, PR #364).
+Under the dotfiles Bash sandbox, `~/.cargo/advisory-dbs` is read-only, so a
+plain `cargo deny check` fails on the advisories lock. The other three
+checks run locally.
 
-- Do not install cargo-deny or route around the guard to run it.
-- A PR touching `deny.toml`, `Cargo.toml` dependencies or `Cargo.lock`
-  merges only after `gh pr checks` shows `deny` passed; pending is not a pass.
-- To learn what a new crate's license needs, read its `license` field
-  under `~/.cargo/registry/src/*/` and let the CI `licenses` result
-  confirm the allow list.
+- Before pushing a change to `deny.toml`, `Cargo.toml` dependencies,
+  `Cargo.lock`, or the `deny` job / `cargo-deny-action` pin in
+  `.github/workflows/ci.yaml`, run `cargo deny check licenses bans sources`.
+  It covers transitive crates too, so it replaces reading license fields
+  by hand.
+- Advisories are then checked only by CI's `deny` job (and `audit`), so
+  such a PR merges only after `gh pr checks` shows `deny` passed; pending
+  or no checks reported is not a pass. Found while working #336 (PR #364).
