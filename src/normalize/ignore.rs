@@ -82,10 +82,10 @@ pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> Igno
                 DIRECTIVE.len()
             },
         );
-        if let IgnoredKinds::Only(ids) = &kinds {
-            if ids.iter().all(|id| super::is_fix_kind_id(id)) {
-                map.fix_kinds_only_directive = true;
-            }
+        if let IgnoredKinds::Only(ids) = &kinds
+            && ids.iter().all(|id| super::is_fix_kind_id(id))
+        {
+            map.fix_kinds_only_directive = true;
         }
         if is_next_line {
             // Same kind restriction on the directive's own line as on the

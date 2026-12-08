@@ -1,14 +1,14 @@
 use crate::atomic_write::write_atomic;
 use crate::exit::Exit;
 use crate::normalize::{
-    normalize_content, NormalizeConfig, NormalizeResult, Problem, ProblemKind, FIX_KIND_IGNORE_HINT,
+    FIX_KIND_IGNORE_HINT, NormalizeConfig, NormalizeResult, Problem, ProblemKind, normalize_content,
 };
 use crate::output;
 use crate::output::OutputContext;
 use crate::output::OutputMode;
 use crate::progress::{self, Progress};
-use crate::read_gate::read_gated;
 use crate::read_gate::SkipReason;
+use crate::read_gate::read_gated;
 use crate::walker;
 
 use std::fs::{self, File};
@@ -187,10 +187,10 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
 
     // Advisory only, so --quiet silences it (unlike the secret-suppression
     // audit trail, which is security-relevant and always printed).
-    if config.output_mode != OutputMode::Quiet {
-        if let Some(hint) = fix_kind_hint.message() {
-            eprintln!("{hint}");
-        }
+    if config.output_mode != OutputMode::Quiet
+        && let Some(hint) = fix_kind_hint.message()
+    {
+        eprintln!("{hint}");
     }
 
     output::print_summary(&result, config, ctx).map_err(stdout_write_error)?;
@@ -257,12 +257,12 @@ fn apply_outcome(
                 return Ok(());
             }
             if normalize_result.has_changes() {
-                if config.should_write() {
-                    if let Err(e) = write_atomic(path, &normalize_result.content, *modified, *len) {
-                        eprintln!("Error writing {}: {e}", output::safe_path_display(path));
-                        result.errors += 1;
-                        return Ok(());
-                    }
+                if config.should_write()
+                    && let Err(e) = write_atomic(path, &normalize_result.content, *modified, *len)
+                {
+                    eprintln!("Error writing {}: {e}", output::safe_path_display(path));
+                    result.errors += 1;
+                    return Ok(());
                 }
                 // Counted even when not written (--diff): print_summary then says "would be fixed".
                 result.files_fixed += 1;
@@ -295,7 +295,7 @@ fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome 
         Ok(meta) if meta.file_type().is_symlink() => {
             return FileOutcome::Skipped {
                 reason: SkipReason::Symlink,
-            }
+            };
         }
         Ok(_) => {}
         Err(e) => return FileOutcome::Error(e),

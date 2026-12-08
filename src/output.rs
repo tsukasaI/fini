@@ -1,7 +1,7 @@
 use crate::colors::Colors;
 use crate::normalize::{
-    line_after_pre_trim_fixes, mask_secret_lines, normalize_line_endings, trim_trailing_ws,
-    NormalizeResult, Problem, ProblemKind,
+    NormalizeResult, Problem, ProblemKind, line_after_pre_trim_fixes, mask_secret_lines,
+    normalize_line_endings, trim_trailing_ws,
 };
 use crate::scan::{Config, RunResult};
 use similar::{ChangeTag, DiffTag, TextDiff};

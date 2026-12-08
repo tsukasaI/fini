@@ -1,11 +1,11 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::normalize::{NormalizeConfig, DEFAULT_MAX_FILE_SIZE};
+use crate::normalize::{DEFAULT_MAX_FILE_SIZE, NormalizeConfig};
 use crate::output::{escape_line_breaks, safe_path_display};
 
 use super::editorconfig::{check_editorconfig_conflicts, find_editorconfig, parse_editorconfig};
-use super::file::{find_config_file, load_config, ConfigError};
+use super::file::{ConfigError, find_config_file, load_config};
 use super::fini_toml::FiniToml;
 use super::merge::CliNormalizeOptions;
 
@@ -92,13 +92,13 @@ pub fn load_configuration(
 }
 
 pub fn check_editorconfig_warnings(cwd: Option<&Path>) {
-    if let Some(editorconfig_path) = cwd.and_then(find_editorconfig) {
-        if let Ok(settings) = parse_editorconfig(&editorconfig_path) {
-            for warning in check_editorconfig_conflicts(&settings) {
-                // The warning quotes a value from `.editorconfig`, which the
-                // scanned repository controls.
-                eprintln!("Warning: {}", escape_line_breaks(&warning));
-            }
+    if let Some(editorconfig_path) = cwd.and_then(find_editorconfig)
+        && let Ok(settings) = parse_editorconfig(&editorconfig_path)
+    {
+        for warning in check_editorconfig_conflicts(&settings) {
+            // The warning quotes a value from `.editorconfig`, which the
+            // scanned repository controls.
+            eprintln!("Warning: {}", escape_line_breaks(&warning));
         }
     }
 }

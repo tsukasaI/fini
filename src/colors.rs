@@ -34,11 +34,7 @@ impl Colors {
     }
 
     pub fn reset(&self) -> &'static str {
-        if self.enabled {
-            RESET
-        } else {
-            ""
-        }
+        if self.enabled { RESET } else { "" }
     }
 }
 
