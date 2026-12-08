@@ -99,12 +99,12 @@ pub fn check_editorconfig_conflicts(settings: &EditorConfigSettings) -> Vec<Stri
         ));
     }
 
-    if let Some(eol) = &settings.end_of_line {
-        if eol != "lf" {
-            warnings.push(format!(
-                "editorconfig has end_of_line={eol}, but fini normalizes to LF"
-            ));
-        }
+    if let Some(eol) = &settings.end_of_line
+        && eol != "lf"
+    {
+        warnings.push(format!(
+            "editorconfig has end_of_line={eol}, but fini normalizes to LF"
+        ));
     }
 
     warnings
