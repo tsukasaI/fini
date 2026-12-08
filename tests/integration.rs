@@ -2613,7 +2613,7 @@ fn test_suppressed_secret_leaves_audit_trail() {
 fn test_utf16_file_skipped_with_accurate_reason() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("utf16.txt");
-    let mut bytes = vec![0xFF, 0xFE];
+    let mut bytes = vec![0xff, 0xfe];
     for unit in "TODO: fix\n".encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
@@ -2978,7 +2978,7 @@ fn test_stdin_input_at_size_limit_is_processed() {
 
 #[test]
 fn test_stdin_utf16_bom_exits_2_without_output() {
-    for bom in [[0xFF, 0xFE], [0xFE, 0xFF]] {
+    for bom in [[0xff, 0xfe], [0xfe, 0xff]] {
         let mut input = bom.to_vec();
         input.extend_from_slice(b"h\0i\0\n\0");
         let output = run_stdin(&[], &input);
