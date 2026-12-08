@@ -62,7 +62,7 @@ pub fn read_gated(
     }
 
     // Before is_binary, which would report most UTF-16 text as binary (issue #40)
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         return Ok(Err(SkipReason::Utf16));
     }
 
