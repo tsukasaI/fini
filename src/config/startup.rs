@@ -70,6 +70,12 @@ pub fn load_configuration(
                     safe_path_display(skipped)
                 );
             }
+            for (path, kind) in &discovery.unreadable {
+                eprintln!(
+                    "Warning: cannot check {} for a config file: {kind}",
+                    safe_path_display(path)
+                );
+            }
             let Some(found) = discovery.found else {
                 return Ok(None);
             };
@@ -92,13 +98,21 @@ pub fn load_configuration(
 }
 
 pub fn check_editorconfig_warnings(cwd: Option<&Path>) {
-    if let Some(editorconfig_path) = cwd.and_then(find_editorconfig)
-        && let Ok(settings) = parse_editorconfig(&editorconfig_path)
-    {
-        for warning in check_editorconfig_conflicts(&settings) {
-            // The warning quotes a value from `.editorconfig`, which the
-            // scanned repository controls.
-            eprintln!("Warning: {}", escape_line_breaks(&warning));
+    let Some(editorconfig_path) = cwd.and_then(find_editorconfig) else {
+        return;
+    };
+    match parse_editorconfig(&editorconfig_path) {
+        Ok(settings) => {
+            for warning in check_editorconfig_conflicts(&settings) {
+                // The warning quotes a value from `.editorconfig`, which the
+                // scanned repository controls.
+                eprintln!("Warning: {}", escape_line_breaks(&warning));
+            }
         }
+        Err(e) => eprintln!(
+            "Warning: ignoring {}: {}",
+            safe_path_display(&editorconfig_path),
+            escape_line_breaks(&e.to_string())
+        ),
     }
 }

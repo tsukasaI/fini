@@ -938,6 +938,30 @@ fn test_invalid_config_toml_cannot_forge_an_output_line() {
 }
 
 #[test]
+fn test_unparsable_editorconfig_is_warned_about() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(".editorconfig"), b"[*]\n\xff\xfe = x\n").unwrap();
+    fs::write(dir.path().join("test.txt"), "hello\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--check", "."])
+        .output()
+        .unwrap();
+
+    let stderr = stderr_of(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an unparsable .editorconfig must only warn: {stderr}"
+    );
+    assert!(
+        stderr.contains("Warning: ignoring") && stderr.contains(".editorconfig"),
+        "an unparsable .editorconfig must be warned about, naming the path: {stderr:?}"
+    );
+}
+
+#[test]
 fn test_editorconfig_warning_escapes_terminal_controls() {
     let dir = TempDir::new().unwrap();
     fs::write(

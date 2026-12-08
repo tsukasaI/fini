@@ -123,6 +123,9 @@ fn main() -> ExitCode {
         return handle_init();
     }
 
+    // Not an error exit: an unreadable cwd only turns off cwd-relative discovery (fini.toml,
+    // .editorconfig); explicit paths and --config still work, so failing here would break
+    // `fini --config x file` run from a deleted directory.
     let cwd = std::env::current_dir().ok();
 
     let toml_config =
