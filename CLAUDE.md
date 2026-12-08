@@ -48,6 +48,7 @@ Settled product decisions. A review finding that matches a line here is previous
 - Debug detection judges the left boundary by character: a pattern directly after a Unicode alphanumeric or `_` is not reported, so `値print(x)` (CJK before the pattern) is not a finding (#330).
 - Exclude patterns: every argument inside the cwd, file or directory, is matched by its real path made relative to the cwd; a symlinked directory that resolves outside the cwd is also matched as typed; a file argument outside the cwd is matched by file name only. A matching directory argument is skipped, and skipped arguments are counted in the summary and listed under `--verbose` (#273, #274, #275, #282, #287).
 - Audits run only before a release and file only medium or higher; lower findings stay in the audit report.
+- Error types (`ConfigError`, `LoadConfigurationError`) hand-write `Display`, `Error::source` and `From` instead of deriving them with thiserror, to avoid a dependency for a handful of impls; new error types follow the same shape (one type per seam, a `Display` per variant, `source()` returning the wrapped cause) and Cargo.toml stays free of thiserror (#344).
 
 ## Quality bar
 
