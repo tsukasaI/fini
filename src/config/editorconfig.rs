@@ -68,10 +68,10 @@ fn parse_editorconfig_str(content: &str) -> EditorConfigSettings {
 
             match key.as_str() {
                 "trim_trailing_whitespace" => {
-                    settings.trim_trailing_whitespace = Some(value == "true");
+                    settings.trim_trailing_whitespace = parse_bool(&value);
                 }
                 "insert_final_newline" => {
-                    settings.insert_final_newline = Some(value == "true");
+                    settings.insert_final_newline = parse_bool(&value);
                 }
                 "end_of_line" => {
                     settings.end_of_line = Some(value);
@@ -82,6 +82,14 @@ fn parse_editorconfig_str(content: &str) -> EditorConfigSettings {
     }
 
     settings
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 pub fn check_editorconfig_conflicts(settings: &EditorConfigSettings) -> Vec<String> {
@@ -306,6 +314,49 @@ indent_style = space
         assert_eq!(
             settings.insert_final_newline, None,
             "without a [*] section, insert_final_newline must stay unset"
+        );
+    }
+
+    #[test]
+    fn test_parse_editorconfig_unknown_boolean_is_unset() {
+        let settings = parse_editorconfig_str(
+            "[*]\ntrim_trailing_whitespace = yes\ninsert_final_newline = unset\n",
+        );
+        assert_eq!(
+            settings.trim_trailing_whitespace, None,
+            "an unknown boolean value must parse as unset"
+        );
+        assert_eq!(
+            settings.insert_final_newline, None,
+            "an unknown boolean value must parse as unset"
+        );
+        let warnings = check_editorconfig_conflicts(&settings);
+        assert!(
+            warnings.is_empty(),
+            "unknown boolean values must not warn: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn test_parse_editorconfig_explicit_false_still_warns() {
+        let settings = parse_editorconfig_str(
+            "[*]\ntrim_trailing_whitespace = FALSE\ninsert_final_newline = false\n",
+        );
+        assert_eq!(
+            settings.trim_trailing_whitespace,
+            Some(false),
+            "false must parse as an explicit false, case-insensitively"
+        );
+        assert_eq!(
+            settings.insert_final_newline,
+            Some(false),
+            "false must parse as an explicit false"
+        );
+        let warnings = check_editorconfig_conflicts(&settings);
+        assert_eq!(
+            warnings.len(),
+            2,
+            "explicit false must still warn for both settings: {warnings:?}"
         );
     }
 
