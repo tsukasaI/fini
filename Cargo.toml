@@ -24,3 +24,26 @@ toml = "1.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+wildcard_imports = "warn"
+indexing_slicing = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+missing_panics_doc = "warn"
+fn_params_excessive_bools = "warn"
+ref_option = "warn"
+needless_for_each = "warn"
+string_add = "warn"
+undocumented_unsafe_blocks = "warn"

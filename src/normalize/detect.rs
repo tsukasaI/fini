@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Captures;
 use regex::Regex;
 
-use super::fix::BOM;
+use super::fix::{BOM, original_line};
 use super::{Problem, ProblemKind};
 
 const DEBUG_PATTERNS: &[&str] = &[
@@ -29,6 +29,10 @@ struct SecretPattern {
 }
 
 fn compile_pattern(source: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "every source is a compile-time constant pattern"
+    )]
     Regex::new(source).expect("constant regex compiles")
 }
 
@@ -168,13 +172,13 @@ pub(super) fn detect_todo_and_fixme_comments(
         };
         if has_marker("TODO") {
             todos.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::TodoComment,
             });
         }
         if has_marker("FIXME") {
             fixmes.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::FixmeComment,
             });
         }
@@ -218,7 +222,7 @@ pub(super) fn detect_debug_code(
     for (line_idx, line) in content.lines().enumerate() {
         if let Some(pattern) = first_debug_pattern(line, extra) {
             problems.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::DebugCode {
                     pattern: pattern.trim_end_matches('('),
                 },
@@ -289,7 +293,7 @@ pub(super) fn detect_secret_patterns(content: &str, line_map: &[usize]) -> Vec<P
     for (line_idx, line) in content.lines().enumerate() {
         if let Some(hint) = first_reportable_secret(line) {
             problems.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::SecretPattern { hint },
             });
         }
@@ -311,7 +315,7 @@ pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Pro
         .enumerate()
         .filter(|(_, line)| line.contains(is_bidi_control))
         .map(|(line_idx, _)| Problem {
-            line: line_map[line_idx],
+            line: original_line(line_map, line_idx),
             kind: ProblemKind::BidiControl,
         })
         .collect()
@@ -415,7 +419,7 @@ pub(super) fn check_line_length(
         let length = line.chars().count();
         if length > max_length {
             problems.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::LongLine {
                     length,
                     limit: max_length,

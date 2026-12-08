@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::normalize::{DEFAULT_MAX_FILE_SIZE, NormalizeConfig};
-use crate::output::{escape_line_breaks, safe_path_display};
+use crate::output::{eprint_line, escape_line_breaks, safe_path_display};
 
 use super::editorconfig::{check_editorconfig_conflicts, find_editorconfig, parse_editorconfig};
 use super::file::{ConfigError, find_config_file, load_config};
@@ -13,18 +13,20 @@ use super::merge::CliNormalizeOptions;
 // allowed, but warned even under --quiet.
 pub fn warn_config_downgrades(normalize: &NormalizeConfig, cli: &CliNormalizeOptions) {
     if !normalize.detect_secrets && cli.no_detect_secrets.is_none() {
-        eprintln!("Warning: config file disables secret detection (detect_secrets = false)");
+        eprint_line(format_args!(
+            "Warning: config file disables secret detection (detect_secrets = false)"
+        ));
     }
     if !normalize.detect_bidi && cli.no_detect_bidi.is_none() {
-        eprintln!(
+        eprint_line(format_args!(
             "Warning: config file disables bidirectional control detection (detect_bidi = false)"
-        );
+        ));
     }
     if cli.max_file_size.is_none() && normalize.max_file_size < DEFAULT_MAX_FILE_SIZE {
-        eprintln!(
+        eprint_line(format_args!(
             "Warning: config file lowers max_file_size to {} bytes; larger input is not checked",
             normalize.max_file_size
-        );
+        ));
     }
 }
 
@@ -65,16 +67,16 @@ pub fn load_configuration(
             // Only discovered paths are skipped, not --config, which the user chose. Warned even
             // under --quiet, like warn_config_downgrades.
             for skipped in &discovery.skipped {
-                eprintln!(
+                eprint_line(format_args!(
                     "Warning: ignoring {}: not a regular file (a symlink?); pass it with --config to use it",
                     safe_path_display(skipped)
-                );
+                ));
             }
             for (path, kind) in &discovery.unreadable {
-                eprintln!(
+                eprint_line(format_args!(
                     "Warning: cannot check {} for a config file: {kind}",
                     safe_path_display(path)
-                );
+                ));
             }
             let Some(found) = discovery.found else {
                 return Ok(None);
@@ -86,7 +88,7 @@ pub fn load_configuration(
     match load_config(&p) {
         Ok(config) => {
             if !quiet {
-                eprintln!("Using config: {}", safe_path_display(&p));
+                eprint_line(format_args!("Using config: {}", safe_path_display(&p)));
             }
             Ok(Some(config))
         }
@@ -106,13 +108,13 @@ pub fn check_editorconfig_warnings(cwd: Option<&Path>) {
             for warning in check_editorconfig_conflicts(&settings) {
                 // The warning quotes a value from `.editorconfig`, which the
                 // scanned repository controls.
-                eprintln!("Warning: {}", escape_line_breaks(&warning));
+                eprint_line(format_args!("Warning: {}", escape_line_breaks(&warning)));
             }
         }
-        Err(e) => eprintln!(
+        Err(e) => eprint_line(format_args!(
             "Warning: ignoring {}: {}",
             safe_path_display(&editorconfig_path),
             escape_line_breaks(&e.to_string())
-        ),
+        )),
     }
 }

@@ -132,7 +132,10 @@ fn main() -> ExitCode {
         match fini::load_configuration(cli.config.as_deref(), cwd.as_deref(), cli.quiet) {
             Ok(config) => config,
             Err(e) => {
-                eprintln!("Error: {}", fini::escape_multiline_message(&e.to_string()));
+                fini::eprint_line(format_args!(
+                    "Error: {}",
+                    fini::escape_multiline_message(&e.to_string())
+                ));
                 return Exit::Error.into();
             }
         };
@@ -207,11 +210,11 @@ fn main() -> ExitCode {
 fn handle_init() -> ExitCode {
     match fini::generate_init_file(Path::new("")) {
         Ok(path) => {
-            println!("Created {}", fini::safe_path_display(&path));
+            fini::print_line(format_args!("Created {}", fini::safe_path_display(&path)));
             Exit::Success.into()
         }
         Err(e) => {
-            eprintln!("Error: {e}");
+            fini::eprint_line(format_args!("Error: {e}"));
             Exit::Error.into()
         }
     }

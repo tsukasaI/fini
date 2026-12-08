@@ -139,10 +139,10 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
         match entry {
             Ok(path) => file_paths.push(path),
             Err(e) => {
-                eprintln!(
+                output::eprint_line(format_args!(
                     "Error walking path: {}",
                     output::escape_line_breaks(&e.to_string())
-                );
+                ));
                 result.errors += 1;
             }
         }
@@ -155,9 +155,9 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
         .iter()
         .all(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()));
     if nothing_to_inspect && result.errors == 0 {
-        eprintln!(
+        output::eprint_line(format_args!(
             "Warning: no files matched to scan (empty target, or every file was filtered by .gitignore/hidden-file rules or --exclude/config exclude patterns)"
-        );
+        ));
     }
 
     let mut fix_kind_hint = FixKindHintSource::default();
@@ -190,7 +190,7 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     if config.output_mode != OutputMode::Quiet
         && let Some(hint) = fix_kind_hint.message()
     {
-        eprintln!("{hint}");
+        output::eprint_line(format_args!("{hint}"));
     }
 
     output::print_summary(&result, config, ctx).map_err(stdout_write_error)?;
@@ -260,7 +260,10 @@ fn apply_outcome(
                 if config.should_write()
                     && let Err(e) = write_atomic(path, &normalize_result.content, *modified, *len)
                 {
-                    eprintln!("Error writing {}: {e}", output::safe_path_display(path));
+                    output::eprint_line(format_args!(
+                        "Error writing {}: {e}",
+                        output::safe_path_display(path)
+                    ));
                     result.errors += 1;
                     return Ok(());
                 }
@@ -277,7 +280,10 @@ fn apply_outcome(
             .map_err(stdout_write_error)?;
         }
         FileOutcome::Error(e) => {
-            eprintln!("Error processing {}: {e}", output::safe_path_display(path));
+            output::eprint_line(format_args!(
+                "Error processing {}: {e}",
+                output::safe_path_display(path)
+            ));
             result.errors += 1;
         }
     }

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::ProblemKind;
+use super::fix::original_line;
 
 const DIRECTIVE: &str = "fini:ignore";
 const NEXT_LINE_DIRECTIVE: &str = "fini:ignore-next-line";
@@ -62,7 +63,7 @@ pub(super) fn parse_ignore_directives(content: &str, line_map: &[usize]) -> Igno
     let mut map = IgnoreMap::default();
 
     for (idx, line) in content.lines().enumerate() {
-        let line_num = line_map[idx];
+        let line_num = original_line(line_map, idx);
         // The user's literal next line, per the README ("suppress all
         // detections on the next line") — not the next surviving line in
         // `content`. If a fix removed that line (e.g. a code fence), the
