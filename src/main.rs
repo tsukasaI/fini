@@ -210,8 +210,13 @@ fn main() -> ExitCode {
 fn handle_init() -> ExitCode {
     match fini::generate_init_file(Path::new("")) {
         Ok(path) => {
-            fini::print_line(format_args!("Created {}", fini::safe_path_display(&path)));
-            Exit::Success.into()
+            match fini::print_line(format_args!("Created {}", fini::safe_path_display(&path))) {
+                Ok(()) => Exit::Success.into(),
+                Err(e) => {
+                    fini::eprint_line(format_args!("Error: failed to write to stdout: {e}"));
+                    Exit::Error.into()
+                }
+            }
         }
         Err(e) => {
             fini::eprint_line(format_args!("Error: {e}"));

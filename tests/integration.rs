@@ -5062,6 +5062,29 @@ fn test_stdin_exits_2_when_suppressed_secret_audit_cannot_be_written() {
 
 #[cfg(unix)]
 #[test]
+fn test_warning_does_not_panic_when_stderr_is_unwritable() {
+    let dir = TempDir::new().unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+
+    let output = run_with_unwritable_stderr(&["--check", empty.to_str().unwrap()], None);
+
+    assert_ne!(
+        output.status.code(),
+        Some(101),
+        "an unwritable stderr must not panic: {}",
+        stdout_of(&output)
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a dropped warning must leave the exit code unchanged: {}",
+        stdout_of(&output)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn test_check_verbose_exits_2_when_stdout_is_unwritable() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("a.txt");
