@@ -1,0 +1,14 @@
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+
+[bans]
+# Not "deny": duplicate transitive versions (syn 2 and 3 today) come from
+# upstream crates and fini cannot fix them.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
