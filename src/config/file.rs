@@ -55,6 +55,9 @@ pub struct ConfigDiscovery {
     pub found: Option<PathBuf>,
     /// Nearer `fini.toml` entries that exist but are not regular files, closest first.
     pub skipped: Vec<PathBuf>,
+    /// Nearer `fini.toml` paths that could not be inspected for a reason other than not existing
+    /// (permission denied, I/O error), closest first.
+    pub unreadable: Vec<(PathBuf, io::ErrorKind)>,
 }
 
 /// Outside a git repo only `start_dir` itself is checked: nothing would bound the upward walk
@@ -66,6 +69,7 @@ pub struct ConfigDiscovery {
 pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
     let bounded = has_git_marker(start_dir);
     let mut skipped = Vec::new();
+    let mut unreadable = Vec::new();
     for dir in start_dir.ancestors() {
         let path = dir.join("fini.toml");
         match fs::symlink_metadata(&path) {
@@ -73,10 +77,12 @@ pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
                 return ConfigDiscovery {
                     found: Some(path),
                     skipped,
+                    unreadable,
                 };
             }
             Ok(_) => skipped.push(path),
-            Err(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => unreadable.push((path, e.kind())),
         }
         if !bounded || dir.join(".git").exists() {
             break;
@@ -85,6 +91,7 @@ pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
     ConfigDiscovery {
         found: None,
         skipped,
+        unreadable,
     }
 }
 
@@ -249,6 +256,48 @@ mod tests {
             found.skipped,
             vec![directory, dangling],
             "both unusable candidates must be reported, nearest first"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_find_config_reports_unreadable_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode<'a>(&'a Path);
+        impl Drop for RestoreMode<'_> {
+            fn drop(&mut self) {
+                // best effort: panicking in Drop during unwind would abort
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let root = TempDir::new().unwrap();
+        let blocked = root.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        let _restore = RestoreMode(&blocked);
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Probe the real effect of mode 000: root can still look inside, leaving nothing to
+        // report. Outside CI skip; under CI fall through and fail so a permissive runner cannot
+        // silently drop this check.
+        if fs::symlink_metadata(blocked.join("fini.toml"))
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && std::env::var_os("CI").is_none()
+        {
+            eprintln!(
+                "skipping test_find_config_reports_unreadable_candidate: a mode-000 directory \
+                 is still searchable (running as root?); set CI to run it anyway"
+            );
+            return;
+        }
+
+        let found = find_config_file(&blocked);
+        assert_eq!(found.found, None, "an uninspectable path is not a config");
+        assert_eq!(
+            found.unreadable,
+            vec![(blocked.join("fini.toml"), io::ErrorKind::PermissionDenied)],
+            "a permission error must be reported, not treated as an absent config"
         );
     }
 
