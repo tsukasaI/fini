@@ -6,6 +6,7 @@ use crate::normalize::{
 use crate::scan::{Config, RunResult};
 use similar::{ChangeTag, DiffTag, TextDiff};
 use std::borrow::Cow;
+use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -51,6 +52,22 @@ pub fn escape_multiline_message(s: &str) -> String {
 #[must_use]
 pub fn safe_path_display(path: &Path) -> String {
     escape_line_breaks(&path.display().to_string())
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the output module is the only stderr printer"
+)]
+pub fn eprint_line(args: fmt::Arguments<'_>) {
+    eprintln!("{args}");
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "the output module is the only stdout printer"
+)]
+pub fn print_line(args: fmt::Arguments<'_>) {
+    println!("{args}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,9 +509,10 @@ fn masked_diff_hides_changes(original: &str, content: &str, masked: &MaskedPair)
     for op in diff.ops() {
         let (tag, mut old, mut new) = op.as_tag_tuple();
         let hides = if tag == DiffTag::Equal {
-            old.zip(new).any(|(i, j)| raw_old[i] != raw_new[j])
+            old.zip(new).any(|(i, j)| raw_old.get(i) != raw_new.get(j))
         } else {
-            old.any(|i| raw_old[i] != masked_old[i]) || new.any(|j| raw_new[j] != masked_new[j])
+            old.any(|i| raw_old.get(i) != masked_old.get(i))
+                || new.any(|j| raw_new.get(j) != masked_new.get(j))
         };
         if hides {
             return true;

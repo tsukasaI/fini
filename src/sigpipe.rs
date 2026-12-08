@@ -2,6 +2,7 @@
 // of surfacing as an io::Error (issue #98). Must run before any threads exist.
 #[cfg(unix)]
 pub fn reset_sigpipe_to_default() {
+    #[expect(unsafe_code, reason = "libc::signal has no safe wrapper")]
     // SAFETY: signal() with SIG_DFL/SIG_IGN sets a disposition, not a
     // handler pointer, so there's no memory-safety precondition to violate.
     unsafe {

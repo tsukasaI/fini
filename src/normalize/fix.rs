@@ -12,6 +12,15 @@ pub(super) const BOM: char = '\u{FEFF}';
 // file says (issue #265).
 pub(super) const ZERO_WIDTH_CHARS: &[char] = &['\u{200B}', '\u{2060}', BOM];
 
+// A bad index here is a bug in the line-map bookkeeping, so it panics like plain indexing.
+pub(super) fn original_line(line_map: &[usize], idx: usize) -> usize {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every pipeline stage keeps line_map at one entry per line of its content"
+    )]
+    line_map[idx]
+}
+
 #[must_use]
 pub(crate) fn normalize_line_endings(content: &str) -> String {
     content.replace("\r\n", "\n").replace('\r', "\n")
@@ -25,7 +34,7 @@ pub(super) fn fix_fullwidth_spaces(content: &str, line_map: &[usize]) -> (String
         if count == 0 {
             continue;
         }
-        let orig_line = line_map[line_idx];
+        let orig_line = original_line(line_map, line_idx);
         problems.extend(iter::repeat_n(
             Problem {
                 line: orig_line,
@@ -97,7 +106,7 @@ fn reattach_bom(
     line_map: &[usize],
 ) -> (String, Vec<usize>) {
     if !bom.is_empty() && kept_map.is_empty() {
-        kept_map.push(line_map[0]);
+        kept_map.push(original_line(line_map, 0));
     }
     (format!("{bom}{}", kept_lines.join("\n")), kept_map)
 }
@@ -131,7 +140,7 @@ pub(super) fn remove_leading_blank_lines(
 
     let problems = if first_non_blank > 0 {
         vec![Problem {
-            line: line_map[0],
+            line: original_line(line_map, 0),
             kind: ProblemKind::LeadingBlankLines {
                 count: first_non_blank,
             },
@@ -140,6 +149,10 @@ pub(super) fn remove_leading_blank_lines(
         vec![]
     };
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "first_non_blank <= lines.len(), and line_map has one entry per line"
+    )]
     let (result, new_line_map) = reattach_bom(
         bom,
         &lines[first_non_blank..],
@@ -179,16 +192,16 @@ pub(super) fn limit_consecutive_blank_lines(
             blank_count += 1;
             if blank_count <= max {
                 result_lines.push(line);
-                new_line_map.push(line_map[line_idx]);
+                new_line_map.push(original_line(line_map, line_idx));
             } else if blank_count == max + 1 {
-                problem_start_line = line_map[line_idx];
+                problem_start_line = original_line(line_map, line_idx);
             }
             continue;
         }
         flush_run(blank_count, problem_start_line);
         blank_count = 0;
         result_lines.push(line);
-        new_line_map.push(line_map[line_idx]);
+        new_line_map.push(original_line(line_map, line_idx));
     }
     flush_run(blank_count, problem_start_line);
 
@@ -222,14 +235,14 @@ pub(super) fn remove_code_block_remnants(
     for (line_idx, line) in body.lines().enumerate() {
         if is_code_fence(line) {
             problems.push(Problem {
-                line: line_map[line_idx],
+                line: original_line(line_map, line_idx),
                 kind: ProblemKind::CodeBlockRemnant,
             });
             continue;
         }
 
         result_lines.push(line);
-        new_line_map.push(line_map[line_idx]);
+        new_line_map.push(original_line(line_map, line_idx));
     }
 
     let (result, new_line_map) = reattach_bom(bom, &result_lines, new_line_map, line_map);
@@ -249,7 +262,7 @@ pub(super) fn remove_zero_width_chars(content: &str, line_map: &[usize]) -> (Str
 
             if is_zero_width && !is_bom_at_start {
                 problems.push(Problem {
-                    line: line_map[line_idx],
+                    line: original_line(line_map, line_idx),
                     kind: ProblemKind::ZeroWidthCharacter,
                 });
             } else {

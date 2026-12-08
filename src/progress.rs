@@ -14,11 +14,14 @@ pub(crate) fn bar(total: u64, progress: Progress) -> ProgressBar {
     }
 
     let bar = ProgressBar::new(total);
-    bar.set_style(
-        ProgressStyle::default_bar()
-            .template("{spinner:.green} [{bar:40.cyan/blue}] {pos}/{len} {msg}")
-            .expect("progress template is a valid constant")
-            .progress_chars("=>-"),
-    );
+    #[expect(
+        clippy::expect_used,
+        reason = "the template is a compile-time constant"
+    )]
+    let style = ProgressStyle::default_bar()
+        .template("{spinner:.green} [{bar:40.cyan/blue}] {pos}/{len} {msg}")
+        .expect("progress template is a valid constant")
+        .progress_chars("=>-");
+    bar.set_style(style);
     bar
 }

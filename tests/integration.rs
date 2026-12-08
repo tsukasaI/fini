@@ -1,3 +1,9 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test helpers outside #[test] fns are not covered by allow-*-in-tests"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;

@@ -435,21 +435,21 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         Ok(o) => o,
         Err(e) => {
             if has_real_git_repo(root) {
-                eprintln!(
+                crate::output::eprint_line(format_args!(
                     "Warning: could not run git ({e}); tracked-but-gitignored files under {} were not rescanned",
                     crate::output::safe_path_display(root)
-                );
+                ));
             }
             return Vec::new();
         }
     };
     if !output.status.success() {
         if has_real_git_repo(root) {
-            eprintln!(
+            crate::output::eprint_line(format_args!(
                 "Warning: `git ls-files` failed in {}: {} (tracked-but-gitignored files there were not rescanned)",
                 crate::output::safe_path_display(root),
                 crate::output::escape_line_breaks(String::from_utf8_lossy(&output.stderr).trim())
-            );
+            ));
         }
         return Vec::new();
     }

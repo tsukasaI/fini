@@ -5,8 +5,10 @@ const BINARY_CHECK_SIZE: usize = 8192;
 
 #[must_use]
 fn is_binary(content: &[u8]) -> bool {
-    let check_len = content.len().min(BINARY_CHECK_SIZE);
-    content[..check_len].contains(&0)
+    content
+        .iter()
+        .take(BINARY_CHECK_SIZE)
+        .any(|&byte| byte == 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

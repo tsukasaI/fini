@@ -26,8 +26,9 @@ pub use normalize::{
     ProblemKind, normalize_content,
 };
 pub use output::{
-    OutputContext, OutputMode, escape_line_breaks, escape_multiline_message, print_check_report_to,
-    print_problems_to, safe_path_display, warn_suppressed_security_detections,
+    OutputContext, OutputMode, eprint_line, escape_line_breaks, escape_multiline_message,
+    print_check_report_to, print_line, print_problems_to, safe_path_display,
+    warn_suppressed_security_detections,
 };
 pub use read_gate::{SkipReason, read_gated};
 pub use scan::{Config, RunResult, run};

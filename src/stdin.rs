@@ -4,7 +4,7 @@ use crate::colors::Colors;
 use crate::exit::Exit;
 use crate::normalize::{FIX_KIND_IGNORE_HINT, NormalizeConfig, normalize_content};
 use crate::output::{
-    print_check_report_to, print_problems_to, warn_suppressed_security_detections,
+    eprint_line, print_check_report_to, print_problems_to, warn_suppressed_security_detections,
 };
 use crate::read_gate::{SkipReason, read_gated};
 
@@ -20,11 +20,11 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
         Ok(Ok(input)) => input,
         Ok(Err(SkipReason::Empty)) => String::new(),
         Ok(Err(reason)) => {
-            eprintln!("Error: stdin skipped: {reason}");
+            eprint_line(format_args!("Error: stdin skipped: {reason}"));
             return Exit::Error;
         }
         Err(e) => {
-            eprintln!("Error reading stdin: {e}");
+            eprint_line(format_args!("Error reading stdin: {e}"));
             return Exit::Error;
         }
     };
@@ -36,7 +36,7 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
         return Exit::Error;
     }
     if result.ignores_only_fix_kinds && !options.quiet {
-        eprintln!("{FIX_KIND_IGNORE_HINT}");
+        eprint_line(format_args!("{FIX_KIND_IGNORE_HINT}"));
     }
 
     if options.check {
@@ -64,7 +64,7 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
 
     let mut stdout = io::stdout().lock();
     if let Err(e) = write!(stdout, "{}", result.content).and_then(|()| stdout.flush()) {
-        eprintln!("Error writing stdout: {e}");
+        eprint_line(format_args!("Error writing stdout: {e}"));
         return Exit::Error;
     }
 
