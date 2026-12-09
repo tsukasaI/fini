@@ -54,20 +54,13 @@ pub fn safe_path_display(path: &Path) -> String {
     escape_line_breaks(&path.display().to_string())
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "the output module is the only stderr printer"
-)]
 pub fn eprint_line(args: fmt::Arguments<'_>) {
-    eprintln!("{args}");
+    // Not the std stderr print macro: it panics (exit 101) when stderr cannot be written.
+    let _ = writeln!(io::stderr(), "{args}");
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "the output module is the only stdout printer"
-)]
-pub fn print_line(args: fmt::Arguments<'_>) {
-    println!("{args}");
+pub fn print_line(args: fmt::Arguments<'_>) -> io::Result<()> {
+    writeln!(io::stdout(), "{args}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
