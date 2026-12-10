@@ -2,85 +2,58 @@ use crate::NormalizeConfig;
 
 use super::fini_toml::NormalizeSection;
 
-/// Option, not bool: None must fall through to the TOML value.
-#[derive(Debug, Default)]
-pub struct CliNormalizeOptions {
-    pub max_blank_lines: Option<usize>,
-    pub keep_zero_width: Option<bool>,
-    pub keep_leading_blanks: Option<bool>,
-    pub fix_code_blocks: Option<bool>,
-    pub no_detect_todos: Option<bool>,
-    pub no_detect_fixmes: Option<bool>,
-    pub no_detect_debug: Option<bool>,
-    pub strict_debug: Option<bool>,
-    pub no_detect_secrets: Option<bool>,
-    pub no_detect_bidi: Option<bool>,
-    pub max_line_length: Option<usize>,
-    pub max_file_size: Option<u64>,
-}
-
 #[must_use]
-pub fn merge_normalize_config(
-    cli: &CliNormalizeOptions,
-    toml: Option<&NormalizeSection>,
-) -> NormalizeConfig {
+pub fn merge_normalize_config(cli: &NormalizeSection, toml: &NormalizeSection) -> NormalizeConfig {
     let defaults = NormalizeConfig::default();
 
     NormalizeConfig {
         max_blank_lines: cli
             .max_blank_lines
-            .or_else(|| toml.and_then(|t| t.max_blank_lines))
+            .or(toml.max_blank_lines)
             .or(defaults.max_blank_lines),
         remove_zero_width: cli
-            .keep_zero_width
-            .map(|keep| !keep)
-            .or_else(|| toml.and_then(|t| t.remove_zero_width))
+            .remove_zero_width
+            .or(toml.remove_zero_width)
             .unwrap_or(defaults.remove_zero_width),
         remove_leading_blanks: cli
-            .keep_leading_blanks
-            .map(|keep| !keep)
-            .or_else(|| toml.and_then(|t| t.remove_leading_blanks))
+            .remove_leading_blanks
+            .or(toml.remove_leading_blanks)
             .unwrap_or(defaults.remove_leading_blanks),
         fix_code_blocks: cli
             .fix_code_blocks
-            .or_else(|| toml.and_then(|t| t.fix_code_blocks))
+            .or(toml.fix_code_blocks)
             .unwrap_or(defaults.fix_code_blocks),
         detect_todos: cli
-            .no_detect_todos
-            .map(|no| !no)
-            .or_else(|| toml.and_then(|t| t.detect_todos))
+            .detect_todos
+            .or(toml.detect_todos)
             .unwrap_or(defaults.detect_todos),
         detect_fixmes: cli
-            .no_detect_fixmes
-            .map(|no| !no)
-            .or_else(|| toml.and_then(|t| t.detect_fixmes))
+            .detect_fixmes
+            .or(toml.detect_fixmes)
             .unwrap_or(defaults.detect_fixmes),
         detect_debug: cli
-            .no_detect_debug
-            .map(|no| !no)
-            .or_else(|| toml.and_then(|t| t.detect_debug))
+            .detect_debug
+            .or(toml.detect_debug)
             .unwrap_or(defaults.detect_debug),
         strict_debug: cli
             .strict_debug
-            .or_else(|| toml.and_then(|t| t.strict_debug))
+            .or(toml.strict_debug)
             .unwrap_or(defaults.strict_debug),
         detect_secrets: cli
-            .no_detect_secrets
-            .map(|no| !no)
-            .or_else(|| toml.and_then(|t| t.detect_secrets))
+            .detect_secrets
+            .or(toml.detect_secrets)
             .unwrap_or(defaults.detect_secrets),
         detect_bidi: cli
-            .no_detect_bidi
-            .map(|no| !no)
-            .or_else(|| toml.and_then(|t| t.detect_bidi))
+            .detect_bidi
+            .or(toml.detect_bidi)
             .unwrap_or(defaults.detect_bidi),
         max_line_length: cli
             .max_line_length
-            .or_else(|| toml.and_then(|t| t.max_line_length))
+            .or(toml.max_line_length)
             .or(defaults.max_line_length),
         max_file_size: cli
             .max_file_size
-            .or_else(|| toml.and_then(|t| t.max_file_size))
+            .or(toml.max_file_size)
             .unwrap_or(defaults.max_file_size),
     }
 }
@@ -105,8 +78,8 @@ mod tests {
 
     #[test]
     fn test_merge_defaults_only() {
-        let cli = CliNormalizeOptions::default();
-        let config = merge_normalize_config(&cli, None);
+        let cli = NormalizeSection::default();
+        let config = merge_normalize_config(&cli, &NormalizeSection::default());
 
         assert_eq!(
             config.max_blank_lines, None,
@@ -128,7 +101,7 @@ mod tests {
 
     #[test]
     fn test_merge_toml_overrides_defaults() {
-        let cli = CliNormalizeOptions::default();
+        let cli = NormalizeSection::default();
         let toml = NormalizeSection {
             max_blank_lines: Some(2),
             remove_zero_width: Some(false),
@@ -137,7 +110,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = merge_normalize_config(&cli, Some(&toml));
+        let config = merge_normalize_config(&cli, &toml);
 
         assert_eq!(
             config.max_blank_lines,
@@ -160,10 +133,10 @@ mod tests {
 
     #[test]
     fn test_merge_cli_overrides_toml() {
-        let cli = CliNormalizeOptions {
+        let cli = NormalizeSection {
             max_blank_lines: Some(5),
-            keep_zero_width: Some(true),
-            keep_leading_blanks: None,
+            remove_zero_width: Some(false),
+            remove_leading_blanks: None,
             fix_code_blocks: Some(false),
             ..Default::default()
         };
@@ -175,7 +148,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = merge_normalize_config(&cli, Some(&toml));
+        let config = merge_normalize_config(&cli, &toml);
 
         assert_eq!(
             config.max_blank_lines,
@@ -184,7 +157,7 @@ mod tests {
         );
         assert!(
             !config.remove_zero_width,
-            "CLI keep_zero_width must win over toml"
+            "CLI remove_zero_width = false must win over toml"
         );
         assert!(
             !config.remove_leading_blanks,
@@ -198,9 +171,9 @@ mod tests {
 
     #[test]
     fn test_merge_detect_bidi() {
-        let no_cli = CliNormalizeOptions::default();
+        let no_cli = NormalizeSection::default();
         assert!(
-            merge_normalize_config(&no_cli, None).detect_bidi,
+            merge_normalize_config(&no_cli, &NormalizeSection::default()).detect_bidi,
             "bidi detection must be on by default"
         );
 
@@ -209,12 +182,12 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            !merge_normalize_config(&no_cli, Some(&toml_off)).detect_bidi,
+            !merge_normalize_config(&no_cli, &toml_off).detect_bidi,
             "toml detect_bidi = false must disable detection"
         );
 
-        let cli_off = CliNormalizeOptions {
-            no_detect_bidi: Some(true),
+        let cli_off = NormalizeSection {
+            detect_bidi: Some(false),
             ..Default::default()
         };
         let toml_on = NormalizeSection {
@@ -222,15 +195,15 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            !merge_normalize_config(&cli_off, Some(&toml_on)).detect_bidi,
+            !merge_normalize_config(&cli_off, &toml_on).detect_bidi,
             "CLI wins over fini.toml"
         );
     }
 
     #[test]
     fn test_merge_phase3_defaults() {
-        let cli = CliNormalizeOptions::default();
-        let config = merge_normalize_config(&cli, None);
+        let cli = NormalizeSection::default();
+        let config = merge_normalize_config(&cli, &NormalizeSection::default());
 
         assert!(config.detect_todos, "detect_todos must default to on");
         assert!(config.detect_fixmes, "detect_fixmes must default to on");
@@ -256,7 +229,7 @@ mod tests {
 
     #[test]
     fn test_merge_phase3_toml_overrides() {
-        let cli = CliNormalizeOptions::default();
+        let cli = NormalizeSection::default();
         let toml = NormalizeSection {
             detect_todos: Some(false),
             detect_debug: Some(false),
@@ -267,7 +240,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = merge_normalize_config(&cli, Some(&toml));
+        let config = merge_normalize_config(&cli, &toml);
 
         assert!(
             !config.detect_todos,
@@ -302,9 +275,9 @@ mod tests {
 
     #[test]
     fn test_merge_phase3_cli_overrides_toml() {
-        let cli = CliNormalizeOptions {
-            no_detect_todos: Some(true),
-            no_detect_debug: Some(false),
+        let cli = NormalizeSection {
+            detect_todos: Some(false),
+            detect_debug: Some(true),
             strict_debug: Some(true),
             max_line_length: Some(80),
             max_file_size: Some(512),
@@ -319,15 +292,15 @@ mod tests {
             ..Default::default()
         };
 
-        let config = merge_normalize_config(&cli, Some(&toml));
+        let config = merge_normalize_config(&cli, &toml);
 
         assert!(
             !config.detect_todos,
-            "CLI no_detect_todos must win over toml"
+            "CLI detect_todos = false must win over toml"
         );
         assert!(
             config.detect_debug,
-            "CLI no_detect_debug = false must win over toml detect_debug = false"
+            "CLI detect_debug = true must win over toml detect_debug = false"
         );
         assert!(config.strict_debug, "CLI strict_debug must win over toml");
         assert_eq!(
@@ -343,15 +316,15 @@ mod tests {
 
     #[test]
     fn test_merge_cli_only() {
-        let cli = CliNormalizeOptions {
+        let cli = NormalizeSection {
             max_blank_lines: Some(1),
-            keep_zero_width: Some(false),
-            keep_leading_blanks: Some(false),
+            remove_zero_width: Some(true),
+            remove_leading_blanks: Some(true),
             fix_code_blocks: Some(true),
             ..Default::default()
         };
 
-        let config = merge_normalize_config(&cli, None);
+        let config = merge_normalize_config(&cli, &NormalizeSection::default());
 
         assert_eq!(
             config.max_blank_lines,
@@ -360,11 +333,11 @@ mod tests {
         );
         assert!(
             config.remove_zero_width,
-            "CLI keep_zero_width = false must keep removal on"
+            "CLI remove_zero_width = true must keep removal on"
         );
         assert!(
             config.remove_leading_blanks,
-            "CLI keep_leading_blanks = false must keep removal on"
+            "CLI remove_leading_blanks = true must keep removal on"
         );
         assert!(
             config.fix_code_blocks,

@@ -6,18 +6,17 @@ use crate::output::{eprint_line, escape_line_breaks, safe_path_display};
 
 use super::editorconfig::{check_editorconfig_conflicts, find_editorconfig, parse_editorconfig};
 use super::file::{ConfigError, find_config_file, load_config};
-use super::fini_toml::FiniToml;
-use super::merge::CliNormalizeOptions;
+use super::fini_toml::{FiniToml, NormalizeSection};
 
 // A repo-local fini.toml can disable secret detection for the repo being scanned (issue #45):
 // allowed, but warned even under --quiet.
-pub fn warn_config_downgrades(normalize: &NormalizeConfig, cli: &CliNormalizeOptions) {
-    if !normalize.detect_secrets && cli.no_detect_secrets.is_none() {
+pub fn warn_config_downgrades(normalize: &NormalizeConfig, cli: &NormalizeSection) {
+    if !normalize.detect_secrets && cli.detect_secrets.is_none() {
         eprint_line(format_args!(
             "Warning: config file disables secret detection (detect_secrets = false)"
         ));
     }
-    if !normalize.detect_bidi && cli.no_detect_bidi.is_none() {
+    if !normalize.detect_bidi && cli.detect_bidi.is_none() {
         eprint_line(format_args!(
             "Warning: config file disables bidirectional control detection (detect_bidi = false)"
         ));
@@ -57,12 +56,12 @@ pub fn load_configuration(
     explicit_path: Option<&Path>,
     cwd: Option<&Path>,
     quiet: bool,
-) -> Result<Option<FiniToml>, LoadConfigurationError> {
+) -> Result<FiniToml, LoadConfigurationError> {
     let p = match explicit_path {
         Some(explicit) => explicit.to_path_buf(),
         None => {
             let Some(discovery) = cwd.map(find_config_file) else {
-                return Ok(None);
+                return Ok(FiniToml::default());
             };
             // Only discovered paths are skipped, not --config, which the user chose. Warned even
             // under --quiet, like warn_config_downgrades.
@@ -79,7 +78,7 @@ pub fn load_configuration(
                 ));
             }
             let Some(found) = discovery.found else {
-                return Ok(None);
+                return Ok(FiniToml::default());
             };
             found
         }
@@ -90,7 +89,7 @@ pub fn load_configuration(
             if !quiet {
                 eprint_line(format_args!("Using config: {}", safe_path_display(&p)));
             }
-            Ok(Some(config))
+            Ok(config)
         }
         Err(source) => Err(LoadConfigurationError {
             path: safe_path_display(&p),
