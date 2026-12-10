@@ -6,7 +6,7 @@ use crate::normalize::{
 use crate::output;
 use crate::output::OutputContext;
 use crate::output::OutputMode;
-use crate::progress::{self, Progress};
+use crate::progress;
 use crate::read_gate::SkipReason;
 use crate::read_gate::read_gated;
 use crate::walker;
@@ -21,22 +21,18 @@ use std::time::SystemTime;
 // MB for typical source files.
 const CHUNK_SIZE: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Fix,
+    Preview,
+    Check,
+}
+
 pub struct Config {
-    pub check_only: bool,
-    pub output_mode: OutputMode,
-    /// Not derivable from output_mode: --diff --quiet resolves to Quiet, and should_write must
-    /// still honor --diff's no-write guarantee (issue #89).
-    pub diff: bool,
+    pub action: Action,
     pub normalize: NormalizeConfig,
     pub exclude_patterns: Vec<String>,
     pub include_hidden: bool,
-}
-
-impl Config {
-    #[must_use]
-    pub fn should_write(&self) -> bool {
-        !self.check_only && !self.diff
-    }
 }
 
 #[derive(Default)]
@@ -62,10 +58,10 @@ impl RunResult {
         self.errors > 0
     }
 
-    pub fn exit(&self, check_only: bool) -> Exit {
+    pub fn exit(&self, action: Action) -> Exit {
         if self.has_errors() {
             Exit::Error
-        } else if check_only && self.has_problems() {
+        } else if action == Action::Check && self.has_problems() {
             Exit::Problems
         } else {
             Exit::Success
@@ -161,12 +157,7 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
     }
 
     let mut fix_kind_hint = FixKindHintSource::default();
-    let progress = if ctx.show_progress {
-        Progress::Shown
-    } else {
-        Progress::Hidden
-    };
-    let bar = progress::bar(file_paths.len() as u64, progress);
+    let bar = progress::bar(file_paths.len() as u64, ctx.show_progress);
 
     for chunk in file_paths.chunks(CHUNK_SIZE) {
         let outcomes: Vec<(&Path, FileOutcome)> = chunk
@@ -187,13 +178,13 @@ pub fn run(paths: &[String], config: &Config, ctx: &OutputContext) -> io::Result
 
     // Advisory only, so --quiet silences it (unlike the secret-suppression
     // audit trail, which is security-relevant and always printed).
-    if config.output_mode != OutputMode::Quiet
+    if ctx.mode != OutputMode::Quiet
         && let Some(hint) = fix_kind_hint.message()
     {
         output::eprint_line(format_args!("{hint}"));
     }
 
-    output::print_summary(&result, config, ctx).map_err(stdout_write_error)?;
+    output::print_summary(&result, config.action, ctx).map_err(stdout_write_error)?;
 
     Ok(result)
 }
@@ -244,7 +235,7 @@ fn apply_outcome(
                 .count();
             result.fullwidth_spaces += fullwidth_count;
 
-            if config.check_only {
+            if config.action == Action::Check {
                 result.files_with_problems += 1;
                 output::print_check_result(
                     path,
@@ -257,7 +248,7 @@ fn apply_outcome(
                 return Ok(());
             }
             if normalize_result.has_changes() {
-                if config.should_write()
+                if config.action == Action::Fix
                     && let Err(e) = write_atomic(path, &normalize_result.content, *modified, *len)
                 {
                     output::eprint_line(format_args!(
@@ -267,7 +258,7 @@ fn apply_outcome(
                     result.errors += 1;
                     return Ok(());
                 }
-                // Counted even when not written (--diff): print_summary then says "would be fixed".
+                // Counted even when not written (Preview): print_summary then says "would be fixed".
                 result.files_fixed += 1;
             }
             output::print_fix_result(

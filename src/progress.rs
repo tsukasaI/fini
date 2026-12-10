@@ -2,14 +2,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 
 const PROGRESS_THRESHOLD: u64 = 10;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Progress {
-    Shown,
-    Hidden,
-}
-
-pub(crate) fn bar(total: u64, progress: Progress) -> ProgressBar {
-    if matches!(progress, Progress::Hidden) || total < PROGRESS_THRESHOLD {
+pub(crate) fn bar(total: u64, show: bool) -> ProgressBar {
+    if !show || total < PROGRESS_THRESHOLD {
         return ProgressBar::hidden();
     }
 

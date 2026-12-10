@@ -3,7 +3,7 @@ use crate::normalize::{
     NormalizeResult, Problem, ProblemKind, line_after_pre_trim_fixes, mask_secret_lines,
     normalize_line_endings, trim_trailing_ws,
 };
-use crate::scan::{Config, RunResult};
+use crate::scan::{Action, RunResult};
 use similar::{ChangeTag, DiffTag, TextDiff};
 use std::borrow::Cow;
 use std::fmt;
@@ -517,7 +517,7 @@ fn masked_diff_hides_changes(original: &str, content: &str, masked: &MaskedPair)
 
 pub(crate) fn print_summary(
     result: &RunResult,
-    config: &Config,
+    action: Action,
     ctx: &OutputContext,
 ) -> io::Result<()> {
     if ctx.mode == OutputMode::Quiet {
@@ -527,7 +527,7 @@ pub(crate) fn print_summary(
     let colored = |color: &str, text: String| format!("{color}{text}{}", ctx.colors.reset());
     let mut parts = vec![];
 
-    if config.check_only {
+    if action == Action::Check {
         if result.files_with_problems > 0 {
             parts.push(colored(
                 ctx.colors.error,
@@ -536,7 +536,7 @@ pub(crate) fn print_summary(
         }
     } else {
         if result.files_fixed > 0 {
-            let label = if config.should_write() {
+            let label = if action == Action::Fix {
                 "files fixed"
             } else {
                 "files would be fixed"

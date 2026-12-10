@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use fini::{Config, Exit, NormalizeSection, OutputContext, OutputMode, StdinOptions};
+use fini::{Action, Config, Exit, NormalizeSection, OutputContext, OutputMode, StdinOptions};
 
 mod sigpipe;
 
@@ -172,10 +172,18 @@ fn main() -> ExitCode {
 
     let exclude_patterns = fini::merge_exclude_patterns(&cli.exclude, toml.exclude.as_deref());
 
+    // Not derived from output_mode: --diff --quiet resolves to Quiet and must still not write
+    // (issue #89).
+    let action = if cli.check {
+        Action::Check
+    } else if cli.diff {
+        Action::Preview
+    } else {
+        Action::Fix
+    };
+
     let config = Config {
-        check_only: cli.check,
-        output_mode,
-        diff: cli.diff,
+        action,
         normalize,
         exclude_patterns,
         include_hidden: cli.hidden,
@@ -187,7 +195,7 @@ fn main() -> ExitCode {
     let ctx = OutputContext::new(output_mode, use_colors, cli.verbose, show_progress);
 
     match fini::run(&cli.paths, &config, &ctx) {
-        Ok(result) => result.exit(config.check_only).into(),
+        Ok(result) => result.exit(config.action).into(),
         Err(e) => {
             // The error can embed a user-supplied --exclude pattern.
             fini::eprint_line(format_args!(
