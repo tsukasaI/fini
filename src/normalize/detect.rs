@@ -328,11 +328,11 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
     }
 }
 
-// Every line-based detector matches the raw line and the line with invisible characters
-// stripped, not the raw line alone: an invisible character the fixer keeps (ZWJ, ZWNJ, LRM, RLM,
-// or anything under --keep-zero-width) inside or next to a match would hide it (#277). Not the
-// stripped line alone: stripping can switch a match off, since U+000B/000C/0085/2028/2029 are
-// regex \s (bearer\s+ needs one).
+// Marker, debug and secret matching, and diff masking, test the raw line and the line with
+// invisible characters stripped. Not the raw line alone: an invisible character the fixer keeps
+// (ZWJ, ZWNJ, LRM, RLM, or anything under --keep-zero-width) inside or next to a match would hide
+// it (#277). Not the stripped line alone: stripping can switch a match off, since
+// U+000B/000C/0085/2028/2029 are regex \s (bearer\s+ needs one).
 struct LineViews<'a> {
     raw: &'a str,
     stripped: Option<String>,

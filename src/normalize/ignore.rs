@@ -535,6 +535,10 @@ mod tests {
             "an ignore-next-line naming only fix kinds must set the flag"
         );
         assert!(
+            flagged("x fini:ignore leading-blanks,code-block\n"),
+            "the remaining fix kind ids must be recognized"
+        );
+        assert!(
             !flagged("x fini:ignore\n"),
             "a bare directive must not set the flag"
         );

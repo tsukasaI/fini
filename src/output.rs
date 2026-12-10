@@ -301,7 +301,8 @@ pub(crate) fn print_fix_result(
     match ctx.mode {
         OutputMode::Quiet => writeln!(stdout, "{}", safe_path_display(path))?,
         OutputMode::Diff => {
-            // A file with detections but nothing to fix still gets a labelled header.
+            // Not only when `problems` is non-empty: a change on a masked secret line can leave no
+            // diff and no problem, so this header is the only line naming the file (#185).
             let (color, label) = if result.has_changes() {
                 (ctx.colors.success, "Would fix:")
             } else {
