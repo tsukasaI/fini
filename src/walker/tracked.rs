@@ -1,0 +1,203 @@
+use super::exclude::AnchoredExcludes;
+use super::location::{CanonicalParentCache, dedup_key};
+use super::walk::Hidden;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+// Any component, not just the file name: the walk (builder.hidden) skips everything under a
+// dotdir too.
+fn has_hidden_component(relative: &Path) -> bool {
+    relative
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+pub(super) fn rescue_tracked_files(
+    root: &Path,
+    hidden: Hidden,
+    excludes: &AnchoredExcludes,
+    seen: &mut HashSet<PathBuf>,
+    canonical_parent_cache: &mut CanonicalParentCache,
+) -> Vec<PathBuf> {
+    let mut rescued: Vec<PathBuf> = vec![];
+    for relative in git_tracked_files_relative(root) {
+        // A hand-crafted .git/index (git validates paths on add, not on read) can hold an
+        // absolute path or "..": root.join() on an absolute path discards root, so reject
+        // anything but plain components first.
+        if !is_plain_relative_path(&relative) {
+            continue;
+        }
+
+        if hidden == Hidden::Skip && has_hidden_component(&relative) {
+            continue;
+        }
+
+        let absolute = root.join(&relative);
+
+        let key = dedup_key(&absolute, canonical_parent_cache);
+        if seen.contains(&key) {
+            continue;
+        }
+
+        if is_ancestor_blocked(&absolute, root, excludes) {
+            continue;
+        }
+        if excludes.matches(&absolute, false) {
+            continue;
+        }
+
+        // symlink_metadata (not metadata): the primary walk never follows
+        // symlinks into content outside the tree (issue #35), so neither
+        // may this rescue.
+        let is_file = fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_file());
+        if is_file {
+            seen.insert(key);
+            rescued.push(absolute);
+        }
+    }
+    rescued
+}
+
+// The primary walk prunes an excluded directory before testing any
+// file under it, and never descends a symlinked directory (issue
+// #35). Both are properties of the path, so check every ancestor
+// between the file and root, not just the file path.
+fn is_ancestor_blocked(absolute: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
+    for ancestor in absolute.ancestors().skip(1).take_while(|a| *a != root) {
+        let is_symlink_or_unreadable = fs::symlink_metadata(ancestor)
+            .map(|m| m.is_symlink())
+            .unwrap_or(true);
+        if is_symlink_or_unreadable || excludes.matches(ancestor, true) {
+            return true;
+        }
+    }
+    false
+}
+
+// GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
+// redirects git to a different repo, so stripping it would widen discovery.
+const GIT_ENV_TO_STRIP: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+pub(super) fn strip_inherited_git_env(command: &mut Command) {
+    for var in GIT_ENV_TO_STRIP {
+        command.env_remove(var);
+    }
+}
+
+// Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
+// because this security fallback must fail loud, not silently disable itself.
+fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
+    let mut command = Command::new("git");
+    strip_inherited_git_env(&mut command);
+    let output = command
+        // A repo-local .git/config could otherwise run an arbitrary
+        // core.fsmonitor hook, or ls-files could block on an index lock;
+        // this call is a read-only supplement to the walk, not something
+        // that should ever shell out further or wait on a lock. Likewise a
+        // partial-clone lazy fetch would run a fetch, and with it any
+        // repo-configured transport command.
+        .args(["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor="])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--recurse-submodules"])
+        .output();
+
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => {
+            if has_real_git_repo(root) {
+                crate::output::eprint_line(format_args!(
+                    "Warning: could not run git ({e}); tracked-but-gitignored files under {} were not rescanned",
+                    crate::output::safe_path_display(root)
+                ));
+            }
+            return Vec::new();
+        }
+    };
+    if !output.status.success() {
+        if has_real_git_repo(root) {
+            crate::output::eprint_line(format_args!(
+                "Warning: `git ls-files` failed in {}: {} (tracked-but-gitignored files there were not rescanned)",
+                crate::output::safe_path_display(root),
+                crate::output::escape_line_breaks(String::from_utf8_lossy(&output.stderr).trim())
+            ));
+        }
+        return Vec::new();
+    }
+
+    output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|chunk| !chunk.is_empty())
+        .map(bytes_to_path)
+        .collect()
+}
+
+fn is_plain_relative_path(relative: &Path) -> bool {
+    relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+}
+
+// An empty .git directory must not count: git fails there and warning would be noise.
+fn has_real_git_repo(root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    root.ancestors().any(|dir| {
+        let git_entry = dir.join(".git");
+        git_entry.join("HEAD").exists() || git_entry.is_file()
+    })
+}
+
+#[cfg(unix)]
+fn bytes_to_path(bytes: &[u8]) -> PathBuf {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(OsStr::from_bytes(bytes))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_path(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_issue_85_rejects_absolute_or_dotdot_tracked_paths() {
+        assert!(
+            is_plain_relative_path(Path::new("src/main.rs")),
+            "a plain relative path must be accepted"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("/etc/passwd")),
+            "an absolute tracked path must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("../outside.txt")),
+            "a leading .. must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("a/../../outside.txt")),
+            "a .. component anywhere must be rejected"
+        );
+        assert!(
+            !is_plain_relative_path(Path::new("./a.txt")),
+            "a . component must be rejected"
+        );
+    }
+}
