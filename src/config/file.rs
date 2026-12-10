@@ -42,9 +42,9 @@ impl From<toml::de::Error> for ConfigError {
 }
 
 // Must agree with the walk in `find_config_file`, which stops at any existing `.git` entry (a
-// directory, even empty, or a worktree/submodule file). Not walker::has_real_git_repo: that
-// requires `.git/HEAD` or a `.git` file, so an empty `.git` directory, where discovery must stop,
-// would not count.
+// directory, even empty, or a worktree/submodule file). Not walker::tracked::has_real_git_repo:
+// that requires `.git/HEAD` or a `.git` file, so an empty `.git` directory, where discovery must
+// stop, would not count.
 fn has_git_marker(start_dir: &Path) -> bool {
     start_dir.ancestors().any(|dir| dir.join(".git").exists())
 }

@@ -1,5 +1,4 @@
 use crate::atomic_write::write_atomic;
-use crate::exit::Exit;
 use crate::normalize::{
     FIX_KIND_IGNORE_HINT, NormalizeConfig, NormalizeResult, Problem, ProblemKind, normalize_content,
 };
@@ -9,6 +8,7 @@ use crate::output::OutputMode;
 use crate::progress;
 use crate::read_gate::SkipReason;
 use crate::read_gate::read_gated;
+use crate::run_result::{Action, RunResult};
 use crate::walker;
 
 use std::fs::{self, File};
@@ -21,52 +21,11 @@ use std::time::SystemTime;
 // MB for typical source files.
 const CHUNK_SIZE: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Fix,
-    Preview,
-    Check,
-}
-
 pub struct Config {
     pub action: Action,
     pub normalize: NormalizeConfig,
     pub exclude_patterns: Vec<String>,
     pub include_hidden: bool,
-}
-
-#[derive(Default)]
-pub struct RunResult {
-    pub files_fixed: usize,
-    pub files_with_problems: usize,
-    pub fullwidth_spaces: usize,
-    pub errors: usize,
-    pub skipped: usize,
-    pub suppressed: usize,
-    pub suppressed_secrets: usize,
-    pub excluded_arguments: usize,
-}
-
-impl RunResult {
-    #[must_use]
-    pub fn has_problems(&self) -> bool {
-        self.files_with_problems > 0
-    }
-
-    #[must_use]
-    pub fn has_errors(&self) -> bool {
-        self.errors > 0
-    }
-
-    pub fn exit(&self, action: Action) -> Exit {
-        if self.has_errors() {
-            Exit::Error
-        } else if action == Action::Check && self.has_problems() {
-            Exit::Problems
-        } else {
-            Exit::Success
-        }
-    }
 }
 
 enum FileOutcome {

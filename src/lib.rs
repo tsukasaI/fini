@@ -8,6 +8,7 @@ mod normalize;
 mod output;
 mod progress;
 mod read_gate;
+mod run_result;
 mod scan;
 mod stdin;
 mod walker;
@@ -24,5 +25,6 @@ pub use output::{
     OutputContext, OutputMode, eprint_line, escape_line_breaks, escape_multiline_message,
     print_line, safe_path_display,
 };
-pub use scan::{Action, Config, RunResult, run};
+pub use run_result::{Action, RunResult};
+pub use scan::{Config, run};
 pub use stdin::{StdinOptions, run_stdin};

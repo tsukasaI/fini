@@ -1,30 +1,16 @@
+use super::exclude::{AnchoredExcludes, build_excludes, is_excluded_argument};
+use super::hidden::Hidden;
+use super::location::{CanonicalParentCache, canonical_location, cwd_relative, dedup_key};
+use super::tracked::rescue_tracked_files;
 use ignore::WalkBuilder;
-use ignore::overrides::{Override, OverrideBuilder};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::path::{Path, PathBuf};
 
 pub struct Walked {
     pub entries: Vec<io::Result<PathBuf>>,
     pub excluded_arguments: Vec<PathBuf>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Hidden {
-    Skip,
-    Include,
-}
-
-impl From<bool> for Hidden {
-    fn from(include_hidden: bool) -> Self {
-        if include_hidden {
-            Hidden::Include
-        } else {
-            Hidden::Skip
-        }
-    }
 }
 
 // Exclude patterns are matched relative to the cwd for every argument inside it; an argument
@@ -189,342 +175,12 @@ fn collect_walk_entries(
     }
 }
 
-fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
-    if patterns.is_empty() {
-        return Ok(None);
-    }
-    // "." disables `ignore`'s root-prefix stripping, so a pattern applies to
-    // exactly the anchor-relative path `AnchoredExcludes` and
-    // `is_excluded_argument` hand over.
-    let mut overrides = OverrideBuilder::new(".");
-    for pattern in patterns {
-        // OverrideBuilder uses inverted ! semantics:
-        // !pattern = exclude, pattern = whitelist
-        overrides
-            .add(&format!("!{pattern}"))
-            .map_err(|e| io::Error::other(format!("invalid exclude pattern '{pattern}': {e}")))?;
-    }
-    overrides
-        .build()
-        .map(Some)
-        .map_err(|e| io::Error::other(format!("failed to build exclude patterns: {e}")))
-}
-
-// Not a lexical strip_prefix on the typed path: /tmp/x vs /private/tmp/x, a symlinked checkout
-// and vendor/../src name places the text doesn't show, and matching the text let a directory
-// above the project exclude a file (#273). The final component stays unresolved (dedup_key): a
-// symlink is matched where it sits, not where it points.
-fn cwd_relative(
-    argument: &Path,
-    canonical_cwd: &Path,
-    canonical_parent_cache: &mut CanonicalParentCache,
-) -> Option<PathBuf> {
-    canonical_location(argument, canonical_parent_cache)?
-        .strip_prefix(canonical_cwd)
-        .ok()
-        .map(Path::to_path_buf)
-        .or_else(|| typed_below_cwd(argument, canonical_cwd))
-}
-
-fn canonical_location(
-    argument: &Path,
-    canonical_parent_cache: &mut CanonicalParentCache,
-) -> Option<PathBuf> {
-    if argument.file_name().is_some() {
-        Some(dedup_key(argument, canonical_parent_cache))
-    } else {
-        // Not `dedup_key`: for `.`, `..` or `src/..` it has no final
-        // component to keep and would return the parent it resolved.
-        fs::canonicalize(argument).ok()
-    }
-}
-
-// Fallback for a path through a symlinked directory that leads out of the cwd (data ->
-// /mnt/data, data/x.csv): a walk never descends the link, so an exclude on the typed path
-// (data/) is all that keeps the file from being rewritten. No `..` is allowed, so no directory
-// above the cwd can match (#273).
-fn typed_below_cwd(argument: &Path, canonical_cwd: &Path) -> Option<PathBuf> {
-    let relative = if argument.is_absolute() {
-        argument.strip_prefix(canonical_cwd).ok()?
-    } else {
-        argument
-    };
-    let mut below_cwd = PathBuf::new();
-    for component in relative.components() {
-        match component {
-            Component::Normal(name) => below_cwd.push(name),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(below_cwd)
-}
-
-// The walk can't answer this: ignore yields a root argument without consulting any filter, so a
-// file passed by name (pre-commit, editor hook) would bypass --exclude (#264).
-fn is_excluded_argument(
-    argument: &Path,
-    anchored_root: &Path,
-    excludes: Option<&Override>,
-) -> bool {
-    let Some(excludes) = excludes else {
-        return false;
-    };
-    // Not skipped when missing: a path that doesn't exist must still reach
-    // the walk and be reported as an error, excluded pattern or not.
-    let Ok(metadata) = fs::metadata(argument) else {
-        return false;
-    };
-    let mut is_dir = metadata.is_dir();
-    if anchored_root.as_os_str().is_empty() {
-        // The cwd itself, or an argument outside it. Not its directories
-        // (#273): nothing above it is part of the scan. A file is matched by
-        // its name, as a walk of its directory would match it, so `*.snap`
-        // applies and `vendor/` cannot.
-        return !is_dir
-            && argument
-                .file_name()
-                .is_some_and(|name| excludes.matched(Path::new(name), false).is_ignore());
-    }
-    for path in anchored_root.ancestors() {
-        if path.as_os_str().is_empty() {
-            break;
-        }
-        if excludes.matched(path, is_dir).is_ignore() {
-            return true;
-        }
-        is_dir = true;
-    }
-    false
-}
-
-#[derive(Clone)]
-struct AnchoredExcludes {
-    matcher: Option<Override>,
-    typed_root: PathBuf,
-    // Empty for an argument outside the cwd: patterns then anchor at the argument itself.
-    anchored_root: PathBuf,
-}
-
-impl AnchoredExcludes {
-    // The argument itself never matches here; is_excluded_argument decides whether to skip it.
-    fn matches(&self, entry: &Path, is_dir: bool) -> bool {
-        let Some(matcher) = &self.matcher else {
-            return false;
-        };
-        let Ok(below_root) = entry.strip_prefix(&self.typed_root) else {
-            return false;
-        };
-        if below_root.as_os_str().is_empty() {
-            return false;
-        }
-        matcher
-            .matched(self.anchored_root.join(below_root), is_dir)
-            .is_ignore()
-    }
-}
-
-// Any component, not just the file name: the walk (builder.hidden) skips everything under a
-// dotdir too.
-fn has_hidden_component(relative: &Path) -> bool {
-    relative
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-}
-
-fn rescue_tracked_files(
-    root: &Path,
-    hidden: Hidden,
-    excludes: &AnchoredExcludes,
-    seen: &mut HashSet<PathBuf>,
-    canonical_parent_cache: &mut CanonicalParentCache,
-) -> Vec<PathBuf> {
-    let mut rescued: Vec<PathBuf> = vec![];
-    for relative in git_tracked_files_relative(root) {
-        // A hand-crafted .git/index (git validates paths on add, not on read) can hold an
-        // absolute path or "..": root.join() on an absolute path discards root, so reject
-        // anything but plain components first.
-        if !is_plain_relative_path(&relative) {
-            continue;
-        }
-
-        if hidden == Hidden::Skip && has_hidden_component(&relative) {
-            continue;
-        }
-
-        let absolute = root.join(&relative);
-
-        let key = dedup_key(&absolute, canonical_parent_cache);
-        if seen.contains(&key) {
-            continue;
-        }
-
-        if is_ancestor_blocked(&absolute, root, excludes) {
-            continue;
-        }
-        if excludes.matches(&absolute, false) {
-            continue;
-        }
-
-        // symlink_metadata (not metadata): the primary walk never follows
-        // symlinks into content outside the tree (issue #35), so neither
-        // may this rescue.
-        let is_file = fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_file());
-        if is_file {
-            seen.insert(key);
-            rescued.push(absolute);
-        }
-    }
-    rescued
-}
-
-// The primary walk prunes an excluded directory before testing any
-// file under it, and never descends a symlinked directory (issue
-// #35). Both are properties of the path, so check every ancestor
-// between the file and root, not just the file path.
-fn is_ancestor_blocked(absolute: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
-    for ancestor in absolute.ancestors().skip(1).take_while(|a| *a != root) {
-        let is_symlink_or_unreadable = fs::symlink_metadata(ancestor)
-            .map(|m| m.is_symlink())
-            .unwrap_or(true);
-        if is_symlink_or_unreadable || excludes.matches(ancestor, true) {
-            return true;
-        }
-    }
-    false
-}
-
-// GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
-// redirects git to a different repo, so stripping it would widen discovery.
-const GIT_ENV_TO_STRIP: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-];
-
-fn strip_inherited_git_env(command: &mut Command) {
-    for var in GIT_ENV_TO_STRIP {
-        command.env_remove(var);
-    }
-}
-
-// Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
-// because this security fallback must fail loud, not silently disable itself.
-fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
-    let mut command = Command::new("git");
-    strip_inherited_git_env(&mut command);
-    let output = command
-        // A repo-local .git/config could otherwise run an arbitrary
-        // core.fsmonitor hook, or ls-files could block on an index lock;
-        // this call is a read-only supplement to the walk, not something
-        // that should ever shell out further or wait on a lock. Likewise a
-        // partial-clone lazy fetch would run a fetch, and with it any
-        // repo-configured transport command.
-        .args(["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor="])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--recurse-submodules"])
-        .output();
-
-    let output = match output {
-        Ok(o) => o,
-        Err(e) => {
-            if has_real_git_repo(root) {
-                crate::output::eprint_line(format_args!(
-                    "Warning: could not run git ({e}); tracked-but-gitignored files under {} were not rescanned",
-                    crate::output::safe_path_display(root)
-                ));
-            }
-            return Vec::new();
-        }
-    };
-    if !output.status.success() {
-        if has_real_git_repo(root) {
-            crate::output::eprint_line(format_args!(
-                "Warning: `git ls-files` failed in {}: {} (tracked-but-gitignored files there were not rescanned)",
-                crate::output::safe_path_display(root),
-                crate::output::escape_line_breaks(String::from_utf8_lossy(&output.stderr).trim())
-            ));
-        }
-        return Vec::new();
-    }
-
-    output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|chunk| !chunk.is_empty())
-        .map(bytes_to_path)
-        .collect()
-}
-
-fn is_plain_relative_path(relative: &Path) -> bool {
-    relative
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-}
-
-// An empty .git directory must not count: git fails there and warning would be noise.
-fn has_real_git_repo(root: &Path) -> bool {
-    let Ok(root) = root.canonicalize() else {
-        return false;
-    };
-    root.ancestors().any(|dir| {
-        let git_entry = dir.join(".git");
-        git_entry.join("HEAD").exists() || git_entry.is_file()
-    })
-}
-
-#[cfg(unix)]
-fn bytes_to_path(bytes: &[u8]) -> PathBuf {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(OsStr::from_bytes(bytes))
-}
-
-#[cfg(not(unix))]
-fn bytes_to_path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-}
-
-#[derive(Default)]
-struct CanonicalParentCache(HashMap<PathBuf, Option<PathBuf>>);
-
-impl CanonicalParentCache {
-    fn canonical_parent(&mut self, parent: &Path) -> Option<&Path> {
-        self.0
-            .entry(parent.to_path_buf())
-            .or_insert_with(|| parent.canonicalize().ok())
-            .as_deref()
-    }
-}
-
-// Not a full canonicalize(): that resolves a symlink to its target, and one of the two would be
-// dropped as a duplicate. Falls back to the literal path when the parent can't be canonicalized:
-// the worst case is a duplicate, never a dropped file. Known limitation: on a case-insensitive
-// filesystem A.rs and a.rs are not deduped.
-fn dedup_key(path: &Path, cache: &mut CanonicalParentCache) -> PathBuf {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    match cache.canonical_parent(parent) {
-        Some(canonical_parent) => match path.file_name() {
-            Some(name) => canonical_parent.join(name),
-            None => canonical_parent.to_path_buf(),
-        },
-        None => path.to_path_buf(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::walker::tracked::strip_inherited_git_env;
     use std::fs;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn walk_results(
@@ -619,17 +275,6 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim(),
             "a.txt",
             "git must resolve the repository from -C once the inherited env is stripped"
-        );
-    }
-
-    #[test]
-    fn test_dedup_key_falls_back_to_literal_path_when_parent_missing() {
-        let mut cache = CanonicalParentCache::default();
-        let path = Path::new("/definitely/nonexistent/dir/f.txt");
-        assert_eq!(
-            dedup_key(path, &mut cache),
-            path.to_path_buf(),
-            "a path whose parent cannot be resolved must be keyed as typed"
         );
     }
 
@@ -1593,30 +1238,6 @@ mod tests {
                 .iter()
                 .all(|f| !f.to_string_lossy().contains("tracked.txt")),
             "must never descend through a symlinked intermediate directory: {files:?}"
-        );
-    }
-
-    #[test]
-    fn test_issue_85_rejects_absolute_or_dotdot_tracked_paths() {
-        assert!(
-            is_plain_relative_path(Path::new("src/main.rs")),
-            "a plain relative path must be accepted"
-        );
-        assert!(
-            !is_plain_relative_path(Path::new("/etc/passwd")),
-            "an absolute tracked path must be rejected"
-        );
-        assert!(
-            !is_plain_relative_path(Path::new("../outside.txt")),
-            "a leading .. must be rejected"
-        );
-        assert!(
-            !is_plain_relative_path(Path::new("a/../../outside.txt")),
-            "a .. component anywhere must be rejected"
-        );
-        assert!(
-            !is_plain_relative_path(Path::new("./a.txt")),
-            "a . component must be rejected"
         );
     }
 }
