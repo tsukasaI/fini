@@ -93,6 +93,8 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         problems.extend(zero_width_problems);
     }
 
+    // Not after the blank-line fixes: removing a fence exposes blank lines, and the output
+    // would then fail an immediate `fini --check`.
     if config.fix_code_blocks {
         assert_line_map_covers(&line_map, &result);
         let (fixed, new_line_map, code_block_problems) =

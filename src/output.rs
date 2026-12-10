@@ -301,7 +301,8 @@ pub(crate) fn print_fix_result(
     match ctx.mode {
         OutputMode::Quiet => writeln!(stdout, "{}", safe_path_display(path))?,
         OutputMode::Diff => {
-            // Named even with no problems (issues #104, #185).
+            // Not only when `problems` is non-empty: a change on a masked secret line can leave no
+            // diff and no problem, so this header is the only line naming the file (#185).
             let (color, label) = if result.has_changes() {
                 (ctx.colors.success, "Would fix:")
             } else {
@@ -545,10 +546,10 @@ pub(crate) fn print_summary(
                 format!("{} {}", result.files_fixed, label),
             ));
         }
-        if result.warnings > 0 {
+        if result.fullwidth_spaces > 0 {
             parts.push(colored(
                 ctx.colors.warning,
-                format!("{} warnings", result.warnings),
+                format!("{} warnings", result.fullwidth_spaces),
             ));
         }
     }

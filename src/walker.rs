@@ -307,7 +307,7 @@ struct AnchoredExcludes {
 }
 
 impl AnchoredExcludes {
-    // The argument itself is is_excluded_argument's to judge.
+    // The argument itself never matches here; is_excluded_argument decides whether to skip it.
     fn matches(&self, entry: &Path, is_dir: bool) -> bool {
         let Some(matcher) = &self.matcher else {
             return false;
@@ -468,8 +468,7 @@ fn is_plain_relative_path(relative: &Path) -> bool {
         .all(|c| matches!(c, Component::Normal(_)))
 }
 
-// Not unified with config::file::has_git_marker (see the comment there). An empty .git directory
-// must not count: git fails there and warning would be noise.
+// An empty .git directory must not count: git fails there and warning would be noise.
 fn has_real_git_repo(root: &Path) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;

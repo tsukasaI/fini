@@ -10,7 +10,7 @@ Build, test and lint commands are in README `## Development`. CI's `clippy` job 
 
 ## Architecture
 
-**Data flow**: CLI parsing (clap) → config loading (TOML + editorconfig) → config merging (CLI > TOML > defaults) → file walking (ignore crate, respects .gitignore) → parallel normalize (rayon) → sequential output/write → exit code.
+**Data flow**: CLI parsing (clap) → config loading (TOML only; `.editorconfig` is read just to print warnings, it never changes settings) → config merging (CLI > TOML > defaults) → file walking (ignore crate, respects .gitignore) → parallel normalize (rayon) → sequential output/write → exit code.
 
 Key design decisions:
 - File reads and normalization run in **parallel** (rayon), but output and file writes are **sequential** for thread-safety and deterministic ordering.
@@ -75,4 +75,4 @@ A PR that closes issues for a goal ends its body with `Closed: N / Filed: M`: N 
 
 - Unit tests live inline in each module (especially extensive in `normalize/pipeline.rs`), except `normalize/fix.rs`, whose transformations are covered only indirectly via `normalize_content()` tests in `pipeline.rs`
 - Integration tests in `tests/integration.rs` test the CLI binary end-to-end using `tempfile` for isolated directories
-- Tests are organized by feature/issue area, not a clean phase sequence — early sections carry leftover "Phase N" labels from an earlier numbering scheme (reused out of order, e.g. two unrelated "Phase 3" sections), while later sections drop phase numbers entirely in favor of issue-referenced headers (e.g. "Atomic Writes & Symlinks (issue #35)")
+- `tests/integration.rs` is a flat list of `test_*` functions, one behavior each, with no module grouping

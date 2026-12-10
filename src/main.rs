@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -194,14 +194,11 @@ fn main() -> ExitCode {
     match fini::run(&cli.paths, &config, &ctx) {
         Ok(result) => result.exit(config.check_only).into(),
         Err(e) => {
-            // Can embed a user-supplied --exclude pattern (issue #87).
-            // Best-effort: the failure being reported may be an unwritable stderr, and eprintln!
-            // would panic on it (exit 101).
-            let _ = writeln!(
-                io::stderr(),
+            // The error can embed a user-supplied --exclude pattern.
+            fini::eprint_line(format_args!(
                 "Error: {}",
                 fini::escape_line_breaks(&e.to_string())
-            );
+            ));
             Exit::Error.into()
         }
     }
