@@ -31,7 +31,7 @@ Fixes are applied in this sequence within `normalize_content()`:
 7. Trailing whitespace removal
 8. EOF newline normalization
 
-Code block remnant removal runs before the blank-line fixes so blank lines exposed by removing a fence (e.g. a fence at the top of the file, or blank lines split apart by a fence) are cleaned up in the same pass — otherwise `fini` fix output could fail an immediate `fini --check` (non-idempotent output).
+Code block remnant removal runs before the blank-line fixes so blank lines exposed by removing a fence (e.g. a fence at the top of the file, or blank lines split apart by a fence) are cleaned up in the same pass — otherwise `fini` fix output could fail an immediate `fini --check` (non-idempotent output). For the same reason, with `remove_zero_width = false` steps 3 to 5 run once more when they bring a kept U+FEFF to position 0, where it becomes a BOM.
 
 Then detections run: TODOs, FIXMEs, debug code, secrets, line length.
 
