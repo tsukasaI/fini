@@ -160,16 +160,8 @@ pub(super) fn detect_todo_and_fixme_comments(
         // Text after a fini:ignore directive is kind-list syntax, not code;
         // never scan it for markers (issue #95).
         let line = super::ignore::directive_start(line).map_or(line, |pos| &line[..pos]);
-        // Not the raw line alone: an invisible character (e.g. the ZWJ/ZWNJ/
-        // LRM/RLM the fixer keeps) inside or right after a marker would hide
-        // it (issue #277).
-        let stripped = stripped_if_changed(line);
-        let has_marker = |marker: &str| {
-            is_valid_marker(line, marker)
-                || stripped
-                    .as_deref()
-                    .is_some_and(|s| is_valid_marker(s, marker))
-        };
+        let views = LineViews::new(line);
+        let has_marker = |marker: &str| views.any(|s| is_valid_marker(s, marker));
         if has_marker("TODO") {
             todos.push(Problem {
                 line: original_line(line_map, line_idx),
@@ -197,16 +189,11 @@ fn contains_word_boundary(line: &str, pattern: &str) -> bool {
 }
 
 fn first_debug_pattern(line: &str, extra: &[&'static str]) -> Option<&'static str> {
-    let stripped = stripped_if_changed(line);
+    let views = LineViews::new(line);
     DEBUG_PATTERNS
         .iter()
         .chain(extra.iter())
-        .find(|p| {
-            contains_word_boundary(line, p)
-                || stripped
-                    .as_deref()
-                    .is_some_and(|s| contains_word_boundary(s, p))
-        })
+        .find(|p| views.any(|s| contains_word_boundary(s, p)))
         .copied()
 }
 
@@ -269,10 +256,7 @@ fn is_placeholder_value(caps: &Captures<'_>) -> bool {
 }
 
 fn first_reportable_secret(line: &str) -> Option<&'static str> {
-    // Same raw + stripped match as `mask_secret_lines`, so
-    // `--keep-zero-width` can't hide a split secret from the check
-    // while the diff masks it.
-    let stripped = stripped_if_changed(line);
+    let views = LineViews::new(line);
     SECRET_PATTERNS.iter().find_map(|pattern| {
         // captures_iter (not captures): a skipped placeholder match must not hide a
         // later real secret matching the same pattern on the same line.
@@ -282,7 +266,7 @@ fn first_reportable_secret(line: &str) -> Option<&'static str> {
                 .captures_iter(text)
                 .any(|caps| !skip_pattern_within_match(&caps[0]) && !is_placeholder_value(&caps))
         };
-        (reportable(line) || stripped.as_deref().is_some_and(reportable)).then_some(pattern.hint)
+        views.any(reportable).then_some(pattern.hint)
     })
 }
 
@@ -321,9 +305,8 @@ pub(super) fn detect_bidi_controls(content: &str, line_map: &[usize]) -> Vec<Pro
         .collect()
 }
 
-// Superset of fix::ZERO_WIDTH_CHARS (enforced by a test). Stripping can switch a match off
-// (U+000B/000C/0085/2028/2029 are regex \s, which bearer\s+ needs), so callers match the raw
-// line as well. Not char::is_control(): it would also strip \t, merging tokens a tab separates.
+// Superset of fix::ZERO_WIDTH_CHARS (enforced by a test). Not char::is_control(): it would also
+// strip \t, merging tokens a tab separates.
 fn is_mask_ignorable(c: char) -> bool {
     matches!(c,
         '\u{00}'..='\u{08}' | '\u{0B}'..='\u{0C}' | '\u{0E}'..='\u{1F}' | '\u{7F}'..='\u{9F}'
@@ -345,10 +328,27 @@ fn strip_mask_ignorable(text: &str) -> Cow<'_, str> {
     }
 }
 
-fn stripped_if_changed(text: &str) -> Option<String> {
-    match strip_mask_ignorable(text) {
-        Cow::Owned(s) => Some(s),
-        Cow::Borrowed(_) => None,
+// Every line-based detector matches the raw line and the line with invisible characters
+// stripped, not the raw line alone: an invisible character the fixer keeps (ZWJ, ZWNJ, LRM, RLM,
+// or anything under --keep-zero-width) inside or next to a match would hide it (#277). Not the
+// stripped line alone: stripping can switch a match off, since U+000B/000C/0085/2028/2029 are
+// regex \s (bearer\s+ needs one).
+struct LineViews<'a> {
+    raw: &'a str,
+    stripped: Option<String>,
+}
+
+impl<'a> LineViews<'a> {
+    fn new(raw: &'a str) -> Self {
+        let stripped = match strip_mask_ignorable(raw) {
+            Cow::Owned(s) => Some(s),
+            Cow::Borrowed(_) => None,
+        };
+        Self { raw, stripped }
+    }
+
+    fn any(&self, pred: impl Fn(&str) -> bool) -> bool {
+        pred(self.raw) || self.stripped.as_deref().is_some_and(pred)
     }
 }
 
@@ -365,21 +365,18 @@ pub(crate) fn mask_secret_lines(content: &str) -> String {
 
     for line in content.split_inclusive('\n') {
         let text = line.strip_suffix('\n').unwrap_or(line);
-        let stripped = stripped_if_changed(text);
-        let matches = |regex: &Regex| {
-            regex.is_match(text) || stripped.as_deref().is_some_and(|s| regex.is_match(s))
-        };
+        let views = LineViews::new(text);
         let hint = if in_private_key {
             Some(PRIVATE_KEY_HINT)
         } else {
-            patterns.iter().find(|p| matches(&p.regex)).map(|p| p.hint)
+            patterns
+                .iter()
+                .find(|p| views.any(|s| p.regex.is_match(s)))
+                .map(|p| p.hint)
         };
-        // Both views, and open wins: a marker split by an invisible character only
-        // shows in the stripped text, while stripping can also remove a marker's own
-        // whitespace (see `is_mask_ignorable`). Taking the first view that answers
-        // would let a closing END in one view hide a BEGIN in the other; opening
-        // wrongly only over-masks.
-        let from_stripped = stripped.as_deref().and_then(private_key_open_after);
+        // Both views, and open wins: taking the first view that answers would let a closing
+        // END in one view hide a BEGIN in the other; opening wrongly only over-masks.
+        let from_stripped = views.stripped.as_deref().and_then(private_key_open_after);
         let from_raw = private_key_open_after(text);
         in_private_key = match (from_stripped, from_raw) {
             (Some(true), _) | (_, Some(true)) => true,

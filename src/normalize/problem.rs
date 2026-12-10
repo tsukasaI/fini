@@ -39,25 +39,8 @@ impl ProblemKind {
         self.ignore_id().is_some()
     }
 
-    #[must_use]
-    pub fn fix_id(&self) -> Option<&'static str> {
-        match self {
-            ProblemKind::FullWidthSpace => Some("fullwidth"),
-            ProblemKind::LeadingBlankLines { .. } => Some("leading-blanks"),
-            ProblemKind::ZeroWidthCharacter => Some("zero-width"),
-            ProblemKind::ExcessiveBlankLines { .. } => Some("blank-lines"),
-            ProblemKind::CodeBlockRemnant => Some("code-block"),
-            ProblemKind::TodoComment
-            | ProblemKind::FixmeComment
-            | ProblemKind::DebugCode { .. }
-            | ProblemKind::SecretPattern { .. }
-            | ProblemKind::LongLine { .. }
-            | ProblemKind::BidiControl => None,
-        }
-    }
-
     /// None for fix kinds, which a directive never suppresses. Exhaustive (no wildcard) so a new
-    /// variant must be classified here and in fix_id; `is_detection_only` derives from this.
+    /// variant must be classified here; `is_detection_only` derives from this.
     #[must_use]
     pub fn ignore_id(&self) -> Option<&'static str> {
         match self {
@@ -122,25 +105,18 @@ mod tests {
     #[test]
     fn test_fix_kind_ids_match_ignore_id_split() {
         let kinds = all_kinds();
-        let fix_ids: Vec<&str> = kinds.iter().filter_map(ProblemKind::fix_id).collect();
+        let fix_kind_count = kinds.iter().filter(|k| k.ignore_id().is_none()).count();
         assert_eq!(
-            FIX_KIND_IDS.to_vec(),
-            fix_ids,
-            "the fix kinds in the walk must be exactly FIX_KIND_IDS in order: {fix_ids:?}"
+            FIX_KIND_IDS.len(),
+            fix_kind_count,
+            "kinds without an ignore_id must match FIX_KIND_IDS: add the new fix kind's id"
         );
-        for kind in &kinds {
-            assert_ne!(
-                kind.fix_id().is_some(),
-                kind.ignore_id().is_some(),
-                "every kind must be exactly one of fix-only or ignorable: {kind:?}"
+        for id in kinds.iter().filter_map(ProblemKind::ignore_id) {
+            assert!(
+                !is_fix_kind_id(id),
+                "an ignorable kind id must not be listed as a fix kind id: {id}"
             );
-            if let Some(id) = kind.ignore_id() {
-                assert!(
-                    !is_fix_kind_id(id),
-                    "an ignorable kind id must not be listed as a fix kind id: {id}"
-                );
-                assert!(FIX_KIND_IGNORE_HINT.contains(id), "hint omits {id}");
-            }
+            assert!(FIX_KIND_IGNORE_HINT.contains(id), "hint omits {id}");
         }
     }
 

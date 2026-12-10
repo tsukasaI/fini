@@ -32,7 +32,7 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
     let result = normalize_content(&input, normalize);
 
     if let Err(e) = warn_suppressed_security_detections("stdin", &result.suppressed) {
-        let _ = writeln!(io::stderr(), "Error: {e}");
+        eprint_line(format_args!("Error: {e}"));
         return Exit::Error;
     }
     if result.ignores_only_fix_kinds && !options.quiet {

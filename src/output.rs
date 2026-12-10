@@ -301,7 +301,7 @@ pub(crate) fn print_fix_result(
     match ctx.mode {
         OutputMode::Quiet => writeln!(stdout, "{}", safe_path_display(path))?,
         OutputMode::Diff => {
-            // Named even with no problems (issues #104, #185).
+            // A file with detections but nothing to fix still gets a labelled header.
             let (color, label) = if result.has_changes() {
                 (ctx.colors.success, "Would fix:")
             } else {
@@ -545,10 +545,10 @@ pub(crate) fn print_summary(
                 format!("{} {}", result.files_fixed, label),
             ));
         }
-        if result.warnings > 0 {
+        if result.fullwidth_spaces > 0 {
             parts.push(colored(
                 ctx.colors.warning,
-                format!("{} warnings", result.warnings),
+                format!("{} warnings", result.fullwidth_spaces),
             ));
         }
     }

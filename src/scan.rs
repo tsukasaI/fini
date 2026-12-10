@@ -43,7 +43,7 @@ impl Config {
 pub struct RunResult {
     pub files_fixed: usize,
     pub files_with_problems: usize,
-    pub warnings: usize,
+    pub fullwidth_spaces: usize,
     pub errors: usize,
     pub skipped: usize,
     pub suppressed: usize,
@@ -81,7 +81,7 @@ enum FileOutcome {
         suppressed: Vec<Problem>,
         ignores_only_fix_kinds: bool,
     },
-    Changed {
+    NeedsReport {
         original: String,
         result: NormalizeResult,
         modified: Option<SystemTime>,
@@ -227,7 +227,7 @@ fn apply_outcome(
                 output::print_checked(path, ctx).map_err(stdout_write_error)?;
             }
         }
-        FileOutcome::Changed {
+        FileOutcome::NeedsReport {
             original,
             result: normalize_result,
             modified,
@@ -242,7 +242,7 @@ fn apply_outcome(
                 .iter()
                 .filter(|p| matches!(p.kind, ProblemKind::FullWidthSpace))
                 .count();
-            result.warnings += fullwidth_count;
+            result.fullwidth_spaces += fullwidth_count;
 
             if config.check_only {
                 result.files_with_problems += 1;
@@ -341,7 +341,7 @@ fn process_file(path: &Path, normalize_config: &NormalizeConfig) -> FileOutcome 
         };
     }
 
-    FileOutcome::Changed {
+    FileOutcome::NeedsReport {
         original: content,
         result: normalize_result,
         modified,
