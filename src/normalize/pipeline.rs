@@ -96,33 +96,13 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         problems.extend(zero_width_problems);
     }
 
-    // Not after the blank-line fixes: removing a fence exposes blank lines, and the output
-    // would then fail an immediate `fini --check`.
-    if config.fix_code_blocks {
-        assert_line_map_covers(&line_map, &result);
-        let (fixed, new_line_map, code_block_problems) =
-            fix::remove_code_block_remnants(&result, &line_map);
-        result = fixed;
-        line_map = new_line_map;
-        problems.extend(code_block_problems);
-    }
-
-    if config.remove_leading_blanks {
-        assert_line_map_covers(&line_map, &result);
-        let (fixed, new_line_map, leading_problems) =
-            fix::remove_leading_blank_lines(&result, &line_map);
-        result = fixed;
-        line_map = new_line_map;
-        problems.extend(leading_problems);
-    }
-
-    if let Some(max) = config.max_blank_lines {
-        assert_line_map_covers(&line_map, &result);
-        let (fixed, new_line_map, blank_problems) =
-            fix::limit_consecutive_blank_lines(&result, max, &line_map);
-        result = fixed;
-        line_map = new_line_map;
-        problems.extend(blank_problems);
+    let started_with_bom = result.starts_with(fix::BOM);
+    (result, line_map) = drop_lines(result, line_map, config, &mut problems);
+    // Not a loop: dropping lines can bring a kept U+FEFF (`remove_zero_width: false`) to position
+    // 0, where the next run reads it as a BOM and judges the text after it. One more pass does
+    // that, and a U+FEFF at position 0 stays there, so it cannot happen twice.
+    if !started_with_bom && result.starts_with(fix::BOM) {
+        (result, line_map) = drop_lines(result, line_map, config, &mut problems);
     }
 
     assert_line_map_covers(&line_map, &result);
@@ -208,6 +188,44 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         },
         ignores_only_fix_kinds,
     }
+}
+
+fn drop_lines(
+    mut result: String,
+    mut line_map: Vec<usize>,
+    config: &NormalizeConfig,
+    problems: &mut Vec<Problem>,
+) -> (String, Vec<usize>) {
+    // Not after the blank-line fixes: removing a fence exposes blank lines, and the output
+    // would then fail an immediate `fini --check`.
+    if config.fix_code_blocks {
+        assert_line_map_covers(&line_map, &result);
+        let (fixed, new_line_map, code_block_problems) =
+            fix::remove_code_block_remnants(&result, &line_map);
+        result = fixed;
+        line_map = new_line_map;
+        problems.extend(code_block_problems);
+    }
+
+    if config.remove_leading_blanks {
+        assert_line_map_covers(&line_map, &result);
+        let (fixed, new_line_map, leading_problems) =
+            fix::remove_leading_blank_lines(&result, &line_map);
+        result = fixed;
+        line_map = new_line_map;
+        problems.extend(leading_problems);
+    }
+
+    if let Some(max) = config.max_blank_lines {
+        assert_line_map_covers(&line_map, &result);
+        let (fixed, new_line_map, blank_problems) =
+            fix::limit_consecutive_blank_lines(&result, max, &line_map);
+        result = fixed;
+        line_map = new_line_map;
+        problems.extend(blank_problems);
+    }
+
+    (result, line_map)
 }
 
 fn trailing_newlines(content: &str) -> usize {
@@ -2305,11 +2323,72 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_every_change_on_short_inputs_is_recorded() {
+    fn short_inputs() -> Vec<String> {
         const TOKENS: [&str; 8] = [
             "\n", "\r", " ", "\u{3000}", "\u{feff}", "\u{200b}", "a", "```",
         ];
+        let mut inputs: Vec<String> = vec![String::new()];
+        let mut start = 0;
+        for _ in 0..4 {
+            let end = inputs.len();
+            for idx in start..end {
+                for token in TOKENS {
+                    inputs.push(format!("{}{token}", inputs[idx]));
+                }
+            }
+            start = end;
+        }
+        inputs.remove(0);
+        inputs
+    }
+
+    #[test]
+    fn test_keep_zero_width_fix_output_is_stable_on_short_inputs() {
+        for input in short_inputs() {
+            for max_blank_lines in [None, Some(0), Some(1)] {
+                for remove_leading_blanks in [false, true] {
+                    for fix_code_blocks in [false, true] {
+                        let config = NormalizeConfig {
+                            max_blank_lines,
+                            remove_leading_blanks,
+                            remove_zero_width: false,
+                            fix_code_blocks,
+                            ..NormalizeConfig::default()
+                        };
+                        let first = normalize_content(&input, &config);
+                        let second = normalize_content(&first.content, &config);
+                        assert!(
+                            !second.has_changes(),
+                            "second pass changed {input:?} with {config:?}: {:?} -> {:?}",
+                            first.content,
+                            second.content
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_bom_exposed_by_dropped_lines_keeps_original_line_numbers() {
+        let config = NormalizeConfig {
+            remove_zero_width: false,
+            ..NormalizeConfig::default()
+        };
+        let result = normalize_content("\n\u{FEFF}\na  \n", &config);
+        assert_eq!(
+            result.content, "\u{FEFF}a\n",
+            "the blank line after the exposed BOM must go in the same pass"
+        );
+        assert_eq!(
+            result.format_fixes.trailing_whitespace_lines,
+            vec![3],
+            "the second call must keep the original line numbers"
+        );
+    }
+
+    #[test]
+    fn test_every_change_on_short_inputs_is_recorded() {
         let base = NormalizeConfig::default();
         let configs = [
             base.clone(),
@@ -2335,19 +2414,7 @@ mod tests {
             },
         ];
 
-        let mut inputs: Vec<String> = vec![String::new()];
-        let mut start = 0;
-        for _ in 0..4 {
-            let end = inputs.len();
-            for idx in start..end {
-                for token in TOKENS {
-                    inputs.push(format!("{}{token}", inputs[idx]));
-                }
-            }
-            start = end;
-        }
-
-        for input in inputs.iter().skip(1) {
+        for input in &short_inputs() {
             for config in &configs {
                 let result = normalize_content(input, config);
                 let recorded = result.format_fixes != FormatFixes::default()

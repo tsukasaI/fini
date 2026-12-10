@@ -3848,6 +3848,37 @@ fn test_issue_94_keep_zero_width() {
 }
 
 #[test]
+fn test_keep_zero_width_fix_output_passes_check() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("test.txt");
+    fs::write(&file, "\n\u{FEFF}\na\n").unwrap();
+
+    let fix_output = fini_cmd()
+        .arg("--keep-zero-width")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        fix_output.status.success(),
+        "fix mode must not fail: {}",
+        stderr_of(&fix_output)
+    );
+
+    let check_output = fini_cmd()
+        .arg("--check")
+        .arg("--keep-zero-width")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        check_output.status.success(),
+        "--check right after the fix must pass: {:?} {:?}",
+        fs::read_to_string(&file).unwrap(),
+        stdout_of(&check_output)
+    );
+}
+
+#[test]
 fn test_issue_94_default_zero_width_removal_still_trims() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("test.txt");
