@@ -2385,6 +2385,19 @@ mod tests {
             vec![3],
             "the second call must keep the original line numbers"
         );
+
+        let config = NormalizeConfig {
+            fix_code_blocks: true,
+            ..config
+        };
+        let result = normalize_content("\n\u{FEFF}```\na\n", &config);
+        assert!(
+            result
+                .problems
+                .iter()
+                .any(|p| p.line == 2 && matches!(p.kind, ProblemKind::CodeBlockRemnant)),
+            "a fence only the second call removes must be reported: {result:?}"
+        );
     }
 
     #[test]
