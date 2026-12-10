@@ -1,5 +1,6 @@
 use super::detect;
 use super::fix;
+use super::format_fixes::{EofNewlineFix, FormatFixes};
 use super::ignore;
 use super::problem::Problem;
 
@@ -48,6 +49,7 @@ pub struct NormalizeResult {
     pub changed: bool,
     pub problems: Vec<Problem>,
     pub suppressed: Vec<Problem>,
+    pub format_fixes: FormatFixes,
     pub ignores_only_fix_kinds: bool,
 }
 
@@ -79,6 +81,7 @@ fn assert_line_map_covers(line_map: &[usize], content: &str) {
 #[must_use]
 pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeResult {
     let mut result: String = fix::normalize_line_endings(content);
+    let original_trailing_newlines = trailing_newlines(&result);
     let mut problems = vec![];
 
     // line_map[i]: original 1-indexed line of result line i (0-indexed). A fix that drops or
@@ -131,8 +134,20 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
     // fixes may remove or reorder a non-trailing line without threading a new
     // map through, the same way the fixes above do. Trailing-newline
     // collapsing below is fine as-is since it only shortens the tail.
-    result = fix::remove_trailing_whitespace(&result);
+    let (trimmed, trailing_whitespace_lines) = fix::remove_trailing_whitespace(&result, &line_map);
+    result = trimmed;
+
+    // Not judged at this step: the earlier fixes already drop the final newline through
+    // `lines().join`, so the original is compared with the final content.
     result = fix::normalize_eof_newline(&result);
+    let final_trailing_newlines = trailing_newlines(&result);
+    let eof_newline = if original_trailing_newlines == 0 && final_trailing_newlines > 0 {
+        Some(EofNewlineFix::Added)
+    } else if final_trailing_newlines < original_trailing_newlines {
+        Some(EofNewlineFix::ExtraRemoved)
+    } else {
+        None
+    };
 
     if config.detect_todos || config.detect_fixmes {
         let (todo_problems, fixme_problems) =
@@ -186,8 +201,17 @@ pub fn normalize_content(content: &str, config: &NormalizeConfig) -> NormalizeRe
         changed,
         problems,
         suppressed,
+        format_fixes: FormatFixes {
+            line_endings: content.contains('\r'),
+            eof_newline,
+            trailing_whitespace_lines,
+        },
         ignores_only_fix_kinds,
     }
+}
+
+fn trailing_newlines(content: &str) -> usize {
+    content.len() - content.trim_end_matches('\n').len()
 }
 
 #[cfg(test)]
@@ -2168,5 +2192,179 @@ mod tests {
             5,
             "the TODO must keep its original line 5: {input:?}"
         );
+    }
+
+    fn format_fixes_of(input: &str) -> FormatFixes {
+        normalize_content(input, &NormalizeConfig::default()).format_fixes
+    }
+
+    #[test]
+    fn test_format_fixes_record_line_endings() {
+        assert!(
+            format_fixes_of("a\r\nb\r").line_endings,
+            "CRLF and CR input must record the line-ending fix"
+        );
+        assert!(
+            !format_fixes_of("a\nb\n").line_endings,
+            "LF input must not record the line-ending fix"
+        );
+    }
+
+    #[test]
+    fn test_format_fixes_record_eof_newline() {
+        assert_eq!(
+            format_fixes_of("a").eof_newline,
+            Some(EofNewlineFix::Added),
+            "a missing final newline must be recorded as added"
+        );
+        assert_eq!(
+            format_fixes_of("a\n\n\n").eof_newline,
+            Some(EofNewlineFix::ExtraRemoved),
+            "extra final newlines must be recorded as removed"
+        );
+        assert_eq!(
+            format_fixes_of("a\n").eof_newline,
+            None,
+            "exactly one final newline needs no fix"
+        );
+        assert_eq!(
+            format_fixes_of("a\r").eof_newline,
+            None,
+            "a lone CR is one final newline once line endings are normalized"
+        );
+    }
+
+    #[test]
+    fn test_format_fixes_record_eof_newline_for_newline_only_content() {
+        let config = NormalizeConfig {
+            remove_leading_blanks: false,
+            ..NormalizeConfig::default()
+        };
+        assert_eq!(
+            normalize_content("\n", &config).format_fixes.eof_newline,
+            Some(EofNewlineFix::ExtraRemoved),
+            "a lone newline that normalization empties must be recorded as removed"
+        );
+    }
+
+    #[test]
+    fn test_format_fixes_record_trailing_whitespace_lines() {
+        assert_eq!(
+            format_fixes_of("a \nb\nc\t\n").trailing_whitespace_lines,
+            vec![1, 3],
+            "trimmed lines must be listed in ascending order"
+        );
+        assert_eq!(
+            format_fixes_of("\n\nx  \n").trailing_whitespace_lines,
+            vec![3],
+            "the line number must be the original one after leading blanks are removed"
+        );
+        assert_eq!(
+            format_fixes_of("a\u{200b} \nb\u{3000}\n").trailing_whitespace_lines,
+            vec![1, 2],
+            "whitespace exposed by zero-width removal or fullwidth conversion must count"
+        );
+        let keep_zero_width = NormalizeConfig {
+            remove_zero_width: false,
+            ..NormalizeConfig::default()
+        };
+        assert_eq!(
+            normalize_content("a \u{200b}\n", &keep_zero_width)
+                .format_fixes
+                .trailing_whitespace_lines,
+            Vec::<usize>::new(),
+            "a kept zero-width character ends the line, so nothing is trimmed"
+        );
+    }
+
+    #[test]
+    fn test_format_fixes_skip_lines_another_fix_deletes() {
+        assert_eq!(
+            format_fixes_of("  \nx\n").trailing_whitespace_lines,
+            Vec::<usize>::new(),
+            "a leading blank line is deleted, not trimmed"
+        );
+        let config = NormalizeConfig {
+            max_blank_lines: Some(1),
+            fix_code_blocks: true,
+            ..NormalizeConfig::default()
+        };
+        assert_eq!(
+            normalize_content("x\n\n\n   \n``` \ny\n", &config)
+                .format_fixes
+                .trailing_whitespace_lines,
+            Vec::<usize>::new(),
+            "an excess blank line and a code fence are deleted, not trimmed"
+        );
+        assert_eq!(
+            normalize_content("a \n\n\n \nb \n``` \nc \n", &config)
+                .format_fixes
+                .trailing_whitespace_lines,
+            vec![1, 5, 7],
+            "lines after a deleted blank line or fence must keep their original numbers"
+        );
+    }
+
+    #[test]
+    fn test_every_change_on_short_inputs_is_recorded() {
+        const TOKENS: [&str; 8] = [
+            "\n", "\r", " ", "\u{3000}", "\u{feff}", "\u{200b}", "a", "```",
+        ];
+        let base = NormalizeConfig::default();
+        let configs = [
+            base.clone(),
+            NormalizeConfig {
+                remove_leading_blanks: false,
+                ..base.clone()
+            },
+            NormalizeConfig {
+                remove_zero_width: false,
+                ..base.clone()
+            },
+            NormalizeConfig {
+                fix_code_blocks: true,
+                ..base.clone()
+            },
+            NormalizeConfig {
+                max_blank_lines: Some(0),
+                ..base.clone()
+            },
+            NormalizeConfig {
+                max_blank_lines: Some(1),
+                ..base
+            },
+        ];
+
+        let mut inputs: Vec<String> = vec![String::new()];
+        let mut start = 0;
+        for _ in 0..4 {
+            let end = inputs.len();
+            for idx in start..end {
+                for token in TOKENS {
+                    inputs.push(format!("{}{token}", inputs[idx]));
+                }
+            }
+            start = end;
+        }
+
+        for input in inputs.iter().skip(1) {
+            for config in &configs {
+                let result = normalize_content(input, config);
+                let recorded = result.format_fixes != FormatFixes::default()
+                    || result.problems.iter().any(|p| !p.kind.is_detection_only());
+                if result.has_changes() {
+                    assert!(
+                        recorded,
+                        "a changed file must record a fix: {input:?}, {config:?}, {result:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        result.format_fixes,
+                        FormatFixes::default(),
+                        "an unchanged file must record no format fix: {input:?}, {config:?}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -22,7 +22,7 @@ pub(super) fn original_line(line_map: &[usize], idx: usize) -> usize {
 }
 
 #[must_use]
-pub(crate) fn normalize_line_endings(content: &str) -> String {
+pub(super) fn normalize_line_endings(content: &str) -> String {
     content.replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -48,35 +48,25 @@ pub(super) fn fix_fullwidth_spaces(content: &str, line_map: &[usize]) -> (String
     (result, problems)
 }
 
-#[must_use]
-pub(crate) fn trim_trailing_ws(line: &str) -> &str {
+fn trim_trailing_ws(line: &str) -> &str {
     line.trim_end_matches([' ', '\t'])
 }
 
 #[must_use]
-pub(super) fn remove_trailing_whitespace(content: &str) -> String {
-    content
-        .lines()
-        .map(trim_trailing_ws)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-// Not the raw line: zero-width removal and fullwidth conversion run before trailing-whitespace
-// removal, so "would trimming change this line" must be asked of what the fixer sees (#94).
-// remove_zero_width must match the config (removal is optional; fullwidth conversion always
-// runs). Line-dropping fixes (code fences, blank-line limits) are deliberately not reproduced:
-// this only asks whether the line's own trailing whitespace is trimmable.
-#[must_use]
-pub(crate) fn line_after_pre_trim_fixes(line: &str, remove_zero_width: bool) -> String {
-    let without_zero_width: String = if remove_zero_width {
-        line.chars()
-            .filter(|c| !ZERO_WIDTH_CHARS.contains(c))
-            .collect()
-    } else {
-        line.to_string()
-    };
-    without_zero_width.replace(FULLWIDTH_SPACE, " ")
+pub(super) fn remove_trailing_whitespace(
+    content: &str,
+    line_map: &[usize],
+) -> (String, Vec<usize>) {
+    let mut trimmed_lines = vec![];
+    let mut kept = vec![];
+    for (line_idx, line) in content.lines().enumerate() {
+        let trimmed = trim_trailing_ws(line);
+        if trimmed.len() != line.len() {
+            trimmed_lines.push(original_line(line_map, line_idx));
+        }
+        kept.push(trimmed);
+    }
+    (kept.join("\n"), trimmed_lines)
 }
 
 // Not `str::trim`: that strips all Unicode White_Space (form feed, NBSP,

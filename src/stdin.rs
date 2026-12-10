@@ -54,7 +54,6 @@ pub fn run_stdin(options: StdinOptions, normalize: &NormalizeConfig) -> Exit {
                     // Uncolored on purpose: should_use_colors checks the
                     // stdout TTY, not stderr, where this report goes.
                     &Colors::new(false),
-                    normalize.remove_zero_width,
                 );
             }
             return Exit::Problems;
