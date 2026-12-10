@@ -1,4 +1,5 @@
 mod exclude;
+mod hidden;
 mod location;
 mod tracked;
 mod walk;

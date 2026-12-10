@@ -1,6 +1,6 @@
 use super::exclude::AnchoredExcludes;
+use super::hidden::Hidden;
 use super::location::{CanonicalParentCache, dedup_key};
-use super::walk::Hidden;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

@@ -1,4 +1,5 @@
 use super::exclude::{AnchoredExcludes, build_excludes, is_excluded_argument};
+use super::hidden::Hidden;
 use super::location::{CanonicalParentCache, canonical_location, cwd_relative, dedup_key};
 use super::tracked::rescue_tracked_files;
 use ignore::WalkBuilder;
@@ -10,22 +11,6 @@ use std::path::{Path, PathBuf};
 pub struct Walked {
     pub entries: Vec<io::Result<PathBuf>>,
     pub excluded_arguments: Vec<PathBuf>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Hidden {
-    Skip,
-    Include,
-}
-
-impl From<bool> for Hidden {
-    fn from(include_hidden: bool) -> Self {
-        if include_hidden {
-            Hidden::Include
-        } else {
-            Hidden::Skip
-        }
-    }
 }
 
 // Exclude patterns are matched relative to the cwd for every argument inside it; an argument

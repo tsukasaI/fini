@@ -73,6 +73,6 @@ A PR that closes issues for a goal ends its body with `Closed: N / Filed: M`: N 
 
 ## Testing conventions
 
-- Unit tests live inline in each module (especially extensive in `normalize/pipeline.rs`), except `normalize/fix.rs`, whose transformations are covered only indirectly via `normalize_content()` tests in `pipeline.rs`
+- Unit tests live inline in each module (especially extensive in `normalize/pipeline.rs`), except `normalize/fix.rs`, whose transformations are covered only indirectly via `normalize_content()` tests in `pipeline.rs`, and `walker/exclude.rs`, covered via the `walk_paths()` tests in `walker/walk.rs`
 - Integration tests in `tests/integration.rs` test the CLI binary end-to-end using `tempfile` for isolated directories
 - `tests/integration.rs` is a flat list of `test_*` functions, one behavior each, with no module grouping
