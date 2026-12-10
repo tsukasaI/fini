@@ -14,9 +14,9 @@ mod walker;
 
 pub use colors::should_use_colors;
 pub use config::{
-    CliNormalizeOptions, FiniToml, LoadConfigurationError, NormalizeSection,
-    check_editorconfig_warnings, generate_init_file, load_configuration, merge_exclude_patterns,
-    merge_normalize_config, warn_config_downgrades,
+    FiniToml, LoadConfigurationError, NormalizeSection, check_editorconfig_warnings,
+    generate_init_file, load_configuration, merge_exclude_patterns, merge_normalize_config,
+    warn_config_downgrades,
 };
 pub use exit::Exit;
 pub use normalize::NormalizeConfig;

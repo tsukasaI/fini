@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use fini::{CliNormalizeOptions, Config, Exit, OutputContext, OutputMode, StdinOptions};
+use fini::{Config, Exit, NormalizeSection, OutputContext, OutputMode, StdinOptions};
 
 mod sigpipe;
 
@@ -128,25 +128,23 @@ fn main() -> ExitCode {
     // `fini --config x file` run from a deleted directory.
     let cwd = std::env::current_dir().ok();
 
-    let toml_config =
-        match fini::load_configuration(cli.config.as_deref(), cwd.as_deref(), cli.quiet) {
-            Ok(config) => config,
-            Err(e) => {
-                fini::eprint_line(format_args!(
-                    "Error: {}",
-                    fini::escape_multiline_message(&e.to_string())
-                ));
-                return Exit::Error.into();
-            }
-        };
+    let toml = match fini::load_configuration(cli.config.as_deref(), cwd.as_deref(), cli.quiet) {
+        Ok(toml) => toml,
+        Err(e) => {
+            fini::eprint_line(format_args!(
+                "Error: {}",
+                fini::escape_multiline_message(&e.to_string())
+            ));
+            return Exit::Error.into();
+        }
+    };
 
-    let cli_options = build_cli_options(&cli);
+    let overrides = cli_overrides(&cli);
 
-    let normalize =
-        fini::merge_normalize_config(&cli_options, toml_config.as_ref().map(|c| &c.normalize));
+    let normalize = fini::merge_normalize_config(&overrides, &toml.normalize);
 
     // Must stay above the --stdin return: stdin mode loads the same config.
-    fini::warn_config_downgrades(&normalize, &cli_options);
+    fini::warn_config_downgrades(&normalize, &overrides);
 
     if cli.stdin {
         return fini::run_stdin(
@@ -172,10 +170,7 @@ fn main() -> ExitCode {
         OutputMode::Normal
     };
 
-    let exclude_patterns = fini::merge_exclude_patterns(
-        &cli.exclude,
-        toml_config.as_ref().and_then(|c| c.exclude.as_deref()),
-    );
+    let exclude_patterns = fini::merge_exclude_patterns(&cli.exclude, toml.exclude.as_deref());
 
     let config = Config {
         check_only: cli.check,
@@ -222,20 +217,20 @@ fn handle_init() -> ExitCode {
     }
 }
 
-fn build_cli_options(cli: &Cli) -> CliNormalizeOptions {
-    // then_some(true), not Some(flag): an absent clap flag is false, and Some(false) would
-    // override the TOML value.
-    CliNormalizeOptions {
+fn cli_overrides(cli: &Cli) -> NormalizeSection {
+    // then_some, not Some(flag): an absent clap flag is false, and Some(!flag) would override
+    // the TOML value.
+    NormalizeSection {
         max_blank_lines: cli.max_blank_lines,
-        keep_zero_width: cli.keep_zero_width.then_some(true),
-        keep_leading_blanks: cli.keep_leading_blanks.then_some(true),
+        remove_zero_width: cli.keep_zero_width.then_some(false),
+        remove_leading_blanks: cli.keep_leading_blanks.then_some(false),
         fix_code_blocks: cli.fix_code_blocks.then_some(true),
-        no_detect_todos: cli.no_detect_todos.then_some(true),
-        no_detect_fixmes: cli.no_detect_fixmes.then_some(true),
-        no_detect_debug: cli.no_detect_debug.then_some(true),
+        detect_todos: cli.no_detect_todos.then_some(false),
+        detect_fixmes: cli.no_detect_fixmes.then_some(false),
+        detect_debug: cli.no_detect_debug.then_some(false),
         strict_debug: cli.strict_debug.then_some(true),
-        no_detect_secrets: cli.no_detect_secrets.then_some(true),
-        no_detect_bidi: cli.no_detect_bidi.then_some(true),
+        detect_secrets: cli.no_detect_secrets.then_some(false),
+        detect_bidi: cli.no_detect_bidi.then_some(false),
         max_line_length: cli.max_line_length,
         max_file_size: cli.max_file_size,
     }
