@@ -237,14 +237,8 @@ fn apply_outcome(
 
             if config.action == Action::Check {
                 result.files_with_problems += 1;
-                output::print_check_result(
-                    path,
-                    original,
-                    normalize_result,
-                    ctx,
-                    config.normalize.remove_zero_width,
-                )
-                .map_err(stdout_write_error)?;
+                output::print_check_result(path, original, normalize_result, ctx)
+                    .map_err(stdout_write_error)?;
                 return Ok(());
             }
             if normalize_result.has_changes() {
@@ -261,14 +255,8 @@ fn apply_outcome(
                 // Counted even when not written (Preview): print_summary then says "would be fixed".
                 result.files_fixed += 1;
             }
-            output::print_fix_result(
-                path,
-                original,
-                normalize_result,
-                ctx,
-                config.normalize.remove_zero_width,
-            )
-            .map_err(stdout_write_error)?;
+            output::print_fix_result(path, original, normalize_result, ctx)
+                .map_err(stdout_write_error)?;
         }
         FileOutcome::Error(e) => {
             output::eprint_line(format_args!(

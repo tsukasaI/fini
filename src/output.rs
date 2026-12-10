@@ -1,7 +1,6 @@
 use crate::colors::Colors;
 use crate::normalize::{
-    NormalizeResult, Problem, ProblemKind, line_after_pre_trim_fixes, mask_secret_lines,
-    normalize_line_endings, trim_trailing_ws,
+    EofNewlineFix, FormatFixes, NormalizeResult, Problem, ProblemKind, mask_secret_lines,
 };
 use crate::scan::{Action, RunResult};
 use similar::{ChangeTag, DiffTag, TextDiff};
@@ -93,7 +92,6 @@ pub(crate) fn print_check_result(
     original: &str,
     result: &NormalizeResult,
     ctx: &OutputContext,
-    remove_zero_width: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     if ctx.mode == OutputMode::Quiet {
@@ -107,7 +105,6 @@ pub(crate) fn print_check_result(
         result,
         ctx.mode == OutputMode::Diff,
         &ctx.colors,
-        remove_zero_width,
     )
 }
 
@@ -119,7 +116,6 @@ pub fn print_check_report_to<W: Write>(
     result: &NormalizeResult,
     show_diff: bool,
     colors: &Colors,
-    remove_zero_width: bool,
 ) -> io::Result<()> {
     let fallback_header = format!("{}Error:{} {}", colors.error, colors.reset(), label);
     let show_diff = if show_diff {
@@ -133,7 +129,6 @@ pub fn print_check_report_to<W: Write>(
             label,
             original,
             result,
-            remove_zero_width,
         },
         show_diff,
         &fallback_header,
@@ -151,7 +146,6 @@ struct FileReport<'a> {
     label: &'a str,
     original: &'a str,
     result: &'a NormalizeResult,
-    remove_zero_width: bool,
 }
 
 struct MaskedPair {
@@ -171,7 +165,6 @@ fn print_diff_or_header_to<W: Write>(
         label,
         original,
         result,
-        remove_zero_width,
     } = *report;
     let masked_diff = (show_diff == DiffDisplay::Show)
         .then(|| masked_pair(original, &result.content))
@@ -180,13 +173,13 @@ fn print_diff_or_header_to<W: Write>(
     if let Some(masked) = masked_diff {
         print_diff_to(w, label, &masked.old, &masked.new)?;
         if masked_diff_hides_changes(original, &result.content, &masked) {
-            print_change_summary_to(w, original, &result.content, remove_zero_width)?;
+            print_change_summary_to(w, &result.format_fixes)?;
         }
     } else {
         writeln!(w, "{fallback_header}")?;
 
         if result.has_changes() {
-            print_change_summary_to(w, original, &result.content, remove_zero_width)?;
+            print_change_summary_to(w, &result.format_fixes)?;
         }
     }
     Ok(())
@@ -195,35 +188,21 @@ fn print_diff_or_header_to<W: Write>(
 // Line-ending, EOF-newline and trailing-whitespace fixes have no `ProblemKind`, so these
 // bullets are their only report (issue #79). Bullets carry line numbers and category names
 // only: they are printed next to masked diffs (issue #193).
-fn print_change_summary_to<W: Write>(
-    w: &mut W,
-    original: &str,
-    result_content: &str,
-    remove_zero_width: bool,
-) -> io::Result<()> {
-    // Not the raw `original`: `str::lines()` doesn't split on a lone `\r` and the `\n` count below
-    // doesn't see it, so a CR-only file would get wrong EOF/trailing-whitespace bullets (issue #83).
-    let original_lf = normalize_line_endings(original);
-
-    let orig_trailing_newlines = original_lf.len() - original_lf.trim_end_matches('\n').len();
-    let result_trailing_newlines =
-        result_content.len() - result_content.trim_end_matches('\n').len();
-
-    if orig_trailing_newlines == 0 && result_trailing_newlines > 0 {
-        writeln!(w, "  - missing EOF newline")?;
-    } else if orig_trailing_newlines > 1 && result_trailing_newlines < orig_trailing_newlines {
-        writeln!(w, "  - extra trailing newline(s) removed")?;
+fn print_change_summary_to<W: Write>(w: &mut W, fixes: &FormatFixes) -> io::Result<()> {
+    match fixes.eof_newline {
+        Some(EofNewlineFix::Added) => writeln!(w, "  - missing EOF newline")?,
+        Some(EofNewlineFix::ExtraRemoved) => {
+            writeln!(w, "  - extra trailing newline(s) removed")?;
+        }
+        None => {}
     }
 
-    if original.contains('\r') {
+    if fixes.line_endings {
         writeln!(w, "  - CRLF/CR line endings normalized to LF")?;
     }
 
-    for (i, orig_line) in original_lf.lines().enumerate() {
-        let after_earlier_fixes = line_after_pre_trim_fixes(orig_line, remove_zero_width);
-        if after_earlier_fixes.len() != trim_trailing_ws(&after_earlier_fixes).len() {
-            writeln!(w, "  - trailing whitespace at line {}", i + 1)?;
-        }
+    for line in &fixes.trailing_whitespace_lines {
+        writeln!(w, "  - trailing whitespace at line {line}")?;
     }
     Ok(())
 }
@@ -295,7 +274,6 @@ pub(crate) fn print_fix_result(
     original: &str,
     result: &NormalizeResult,
     ctx: &OutputContext,
-    remove_zero_width: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     match ctx.mode {
@@ -317,7 +295,6 @@ pub(crate) fn print_fix_result(
                     label: &display_path,
                     original,
                     result,
-                    remove_zero_width,
                 },
                 DiffDisplay::Show,
                 &fallback_header,

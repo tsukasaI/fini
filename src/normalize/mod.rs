@@ -1,11 +1,12 @@
 mod detect;
 mod fix;
+mod format_fixes;
 mod ignore;
 mod pipeline;
 mod problem;
 
 pub(crate) use detect::mask_secret_lines;
-pub(crate) use fix::{line_after_pre_trim_fixes, normalize_line_endings, trim_trailing_ws};
+pub(crate) use format_fixes::{EofNewlineFix, FormatFixes};
 pub use pipeline::NormalizeConfig;
 #[cfg(test)]
 use pipeline::identity_line_map;

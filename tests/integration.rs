@@ -5143,3 +5143,28 @@ fn test_stdin_exits_2_when_stdout_is_unwritable() {
 
     assert_exit_2_with_error_line(&output, "Error writing stdout");
 }
+
+#[test]
+fn test_check_names_the_removed_newline_of_a_newline_only_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("test.txt");
+    fs::write(&file, "\n").unwrap();
+
+    let output = fini_cmd()
+        .args(["--check", "--keep-leading-blanks"])
+        .arg(&file)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a newline-only file must fail --check: {}",
+        stdout_of(&output)
+    );
+    assert!(
+        stdout_of(&output).contains("  - extra trailing newline(s) removed"),
+        "the header must come with the reason: {}",
+        stdout_of(&output)
+    );
+}
