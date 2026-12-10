@@ -1,5 +1,5 @@
-// Not `ProblemKind`s: problems are always listed and can be matched against `fini:ignore`, while
-// these are printed only where no diff shows the change (issue #79).
+// Not `ProblemKind`s: those are listed even next to a diff, while these are printed only where no
+// diff shows the change (issue #79).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FormatFixes {
     pub line_endings: bool,

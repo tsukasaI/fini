@@ -2296,6 +2296,13 @@ mod tests {
             Vec::<usize>::new(),
             "an excess blank line and a code fence are deleted, not trimmed"
         );
+        assert_eq!(
+            normalize_content("a \n\n\n \nb \n``` \nc \n", &config)
+                .format_fixes
+                .trailing_whitespace_lines,
+            vec![1, 5, 7],
+            "lines after a deleted blank line or fence must keep their original numbers"
+        );
     }
 
     #[test]
