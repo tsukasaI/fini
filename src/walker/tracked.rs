@@ -115,10 +115,13 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         // this call is a read-only supplement to the walk, not something
         // that should ever shell out further or wait on a lock. Likewise a
         // partial-clone lazy fetch would run a fetch, and with it any
-        // repo-configured transport command.
+        // repo-configured transport command. GIT_NO_LAZY_FETCH alone is not enough:
+        // older git (2.39.3 and 2.45.0, for example) ignores it when fetching. An empty
+        // GIT_ALLOW_PROTOCOL refuses every transport there too.
         .args(["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor="])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .arg("-C")
         .arg(root)
         .args(["ls-files", "-z", "--recurse-submodules"])
