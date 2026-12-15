@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./
         with:
-          # Not Cargo.toml: its `todo` lint name is reported as a TODO comment.
+          # Not Cargo.toml: fini reports one of its clippy lint names as a marker comment.
           files: LICENSE
       - name: Check fini is on PATH
         run: fini --version
