@@ -58,7 +58,9 @@ or via Homebrew/Nix as above) and keep it updated.
 The hooks end their entry with `--`, so every staged file name is read as a
 path. Configure fini through `fini.toml` rather than the hook's `args:`:
 pre-commit places args after `--`, where fini would read them as paths and
-exit 2 on a missing path.
+exit 2 on a missing path. The remaining file names, and any arg that names
+an existing path, are still processed, so fix mode rewrites them before
+fini exits 2. Remove `args:` before updating `rev`.
 
 ## Usage
 
