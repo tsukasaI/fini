@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const MAX_EDITORCONFIG_SIZE: u64 = 1024 * 1024;
+use super::bounded_read::read_bounded;
 
 #[derive(Debug, Default)]
 pub struct EditorConfigSettings {
@@ -19,8 +19,6 @@ pub fn find_editorconfig(start_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
-    use std::io::Read;
-
     let file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -28,17 +26,7 @@ pub fn parse_editorconfig(path: &Path) -> io::Result<EditorConfigSettings> {
             "editorconfig is not a regular file",
         ));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_EDITORCONFIG_SIZE + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_EDITORCONFIG_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "editorconfig exceeds the size limit",
-        ));
-    }
-    let content =
-        String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let content = read_bounded(file)?;
     Ok(parse_editorconfig_str(&content))
 }
 
@@ -121,6 +109,7 @@ pub fn check_editorconfig_conflicts(settings: &EditorConfigSettings) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::bounded_read::MAX_CONFIG_SIZE;
     use tempfile::TempDir;
 
     #[test]
@@ -199,7 +188,7 @@ mod tests {
     fn test_parse_editorconfig_rejects_oversize_file() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(".editorconfig");
-        fs::write(&path, vec![b'#'; MAX_EDITORCONFIG_SIZE as usize + 1]).unwrap();
+        fs::write(&path, vec![b'#'; MAX_CONFIG_SIZE as usize + 1]).unwrap();
 
         let err = parse_editorconfig(&path).unwrap_err();
         assert_eq!(
@@ -213,7 +202,7 @@ mod tests {
     fn test_parse_editorconfig_accepts_file_at_limit() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(".editorconfig");
-        fs::write(&path, vec![b'#'; MAX_EDITORCONFIG_SIZE as usize]).unwrap();
+        fs::write(&path, vec![b'#'; MAX_CONFIG_SIZE as usize]).unwrap();
 
         assert!(
             parse_editorconfig(&path).is_ok(),

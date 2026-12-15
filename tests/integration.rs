@@ -712,6 +712,42 @@ fn test_invalid_config_toml_exits_2() {
     );
 }
 
+#[test]
+fn test_oversize_config_exits_2() {
+    let dir = TempDir::new().unwrap();
+    let padding = "#".repeat(1024 * 1024 + 1);
+    fs::write(
+        dir.path().join("fini.toml"),
+        format!("[normalize]\nmax_blank_lines = 2\n{padding}\n"),
+    )
+    .unwrap();
+    let file = dir.path().join("test.txt");
+    fs::write(&file, "hello   \n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg(&file)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a config over 1 MiB must exit 2: {}",
+        stderr_of(&output)
+    );
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("1 MiB size limit"),
+        "the error must state the size limit: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello   \n",
+        "the file must stay untouched when the config is rejected"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn test_discovered_config_symlink_is_ignored_with_a_warning() {
@@ -1357,6 +1393,73 @@ fn test_invalid_exclude_pattern_fails_closed() {
         fs::read_to_string(&file).unwrap(),
         "hello   \n",
         "the file must stay untouched when the exclude pattern is invalid"
+    );
+}
+
+#[test]
+fn test_deeply_nested_exclude_pattern_exits_2() {
+    let dir = TempDir::new().unwrap();
+    let nested = format!("{}{}", "{".repeat(20_000), "}".repeat(20_000));
+    fs::write(
+        dir.path().join("fini.toml"),
+        format!("exclude = [\"{nested}\"]\n"),
+    )
+    .unwrap();
+    let file = dir.path().join("f.md");
+    fs::write(&file, "hello   \n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg(&file)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a deeply nested exclude pattern must exit 2, not abort: {}",
+        stderr_of(&output)
+    );
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("invalid exclude pattern"),
+        "the error must name the invalid exclude pattern: {stderr}"
+    );
+    assert!(
+        stderr.len() < 1024,
+        "the error must not quote the pattern: {} bytes",
+        stderr.len()
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "hello   \n",
+        "the file must stay untouched when the exclude pattern is rejected"
+    );
+}
+
+#[test]
+fn test_exclude_pattern_with_100_braces_is_accepted() {
+    let dir = TempDir::new().unwrap();
+    let pattern = format!("{}a{}", "{".repeat(100), "}".repeat(100));
+    fs::write(
+        dir.path().join("fini.toml"),
+        format!("exclude = [\"{pattern}\"]\n"),
+    )
+    .unwrap();
+    let file = dir.path().join("f.md");
+    fs::write(&file, "hello   \n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .arg(&file)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a pattern with exactly 100 braces must be accepted: {}",
+        stderr_of(&output)
     );
 }
 

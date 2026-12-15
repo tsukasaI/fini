@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+const MAX_EXCLUDE_BRACES: usize = 100;
+
 pub(super) fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> {
     if patterns.is_empty() {
         return Ok(None);
@@ -12,6 +14,13 @@ pub(super) fn build_excludes(patterns: &[&str]) -> io::Result<Option<Override>> 
     // `is_excluded_argument` hand over.
     let mut overrides = OverrideBuilder::new(".");
     for pattern in patterns {
+        // Counts every `{`, not nesting depth: escapes and character classes make a hand-written
+        // depth count too low.
+        if pattern.matches('{').count() > MAX_EXCLUDE_BRACES {
+            return Err(io::Error::other(format!(
+                "invalid exclude pattern: more than {MAX_EXCLUDE_BRACES} `{{` in one pattern"
+            )));
+        }
         // OverrideBuilder uses inverted ! semantics:
         // !pattern = exclude, pattern = whitelist
         overrides

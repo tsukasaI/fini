@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::bounded_read::read_bounded;
 use super::fini_toml::FiniToml;
 
 #[derive(Debug)]
@@ -96,7 +97,7 @@ pub fn find_config_file(start_dir: &Path) -> ConfigDiscovery {
 }
 
 pub fn load_config(path: &Path) -> Result<FiniToml, ConfigError> {
-    let content = fs::read_to_string(path)?;
+    let content = read_bounded(fs::File::open(path)?)?;
     let config: FiniToml = toml::from_str(&content)?;
     Ok(config)
 }
@@ -104,6 +105,7 @@ pub fn load_config(path: &Path) -> Result<FiniToml, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::bounded_read::MAX_CONFIG_SIZE;
     use tempfile::TempDir;
 
     #[test]
@@ -447,6 +449,32 @@ fix_code_blocks = true
         assert!(
             matches!(result, Err(ConfigError::Parse(_))),
             "malformed TOML must be a parse error: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_load_config_rejects_file_over_the_size_limit() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("fini.toml");
+        fs::write(&config_path, "#".repeat(MAX_CONFIG_SIZE as usize + 1)).unwrap();
+
+        let result = load_config(&config_path);
+        assert!(
+            matches!(&result, Err(ConfigError::Io(e)) if e.kind() == io::ErrorKind::InvalidData),
+            "a config one byte over the limit must be an InvalidData I/O error: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_load_config_accepts_file_at_the_size_limit() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("fini.toml");
+        fs::write(&config_path, "#".repeat(MAX_CONFIG_SIZE as usize)).unwrap();
+
+        let result = load_config(&config_path);
+        assert!(
+            result.is_ok(),
+            "a config exactly at the limit must load: {result:?}"
         );
     }
 

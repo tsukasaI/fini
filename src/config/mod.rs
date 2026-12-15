@@ -1,3 +1,4 @@
+mod bounded_read;
 mod editorconfig;
 mod file;
 mod fini_toml;
