@@ -1,7 +1,9 @@
 use super::exclude::{AnchoredExcludes, build_excludes, is_excluded_argument};
 use super::hidden::Hidden;
 use super::ignore_file::check_ignore_files;
-use super::location::{CanonicalParentCache, canonical_location, cwd_relative, dedup_key};
+use super::location::{
+    CanonicalParentCache, DirectoryListings, anchored_candidates, dedup_key, disk_location,
+};
 use super::tracked::rescue_tracked_files;
 use ignore::WalkBuilder;
 use std::collections::HashSet;
@@ -41,6 +43,7 @@ fn walk_paths_from(
     let mut seen_excluded: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut canonical_parent_cache = CanonicalParentCache::default();
+    let mut directory_listings = DirectoryListings::default();
 
     let user_patterns: Vec<&str> = exclude_patterns.iter().map(String::as_str).collect();
     let argument_excludes = build_excludes(&user_patterns)?;
@@ -67,14 +70,24 @@ fn walk_paths_from(
         } else {
             Path::new(path)
         };
-        let anchored_root = canonical_cwd
-            .and_then(|cwd| cwd_relative(root, cwd, &mut canonical_parent_cache))
-            .unwrap_or_default();
-        if is_excluded_argument(root, &anchored_root, argument_excludes.as_ref()) {
+        let anchored_roots = anchored_candidates(
+            root,
+            canonical_cwd,
+            &mut canonical_parent_cache,
+            &mut directory_listings,
+            argument_excludes.is_some(),
+        );
+        if is_excluded_argument(
+            root,
+            &anchored_roots,
+            argument_excludes.as_ref(),
+            &mut directory_listings,
+        ) {
             // Not keyed on the typed text: `vendor`, `./vendor` and `vendor/`
             // are one argument given three times, as for files (issue #81).
-            let location = canonical_location(root, &mut canonical_parent_cache)
-                .unwrap_or_else(|| root.to_path_buf());
+            let location =
+                disk_location(root, &mut canonical_parent_cache, &mut directory_listings)
+                    .unwrap_or_else(|| root.to_path_buf());
             if seen_excluded.insert(location) {
                 excluded_arguments.push(root.to_path_buf());
             }
@@ -83,7 +96,7 @@ fn walk_paths_from(
         let excludes = AnchoredExcludes {
             matcher: walk_excludes.clone(),
             typed_root: root.to_path_buf(),
-            anchored_root,
+            anchored_roots,
         };
 
         let mut builder = WalkBuilder::new(root);
@@ -145,6 +158,7 @@ fn walk_paths_from(
                 &excludes,
                 &mut seen,
                 &mut canonical_parent_cache,
+                &mut directory_listings,
             );
             all_files.extend(rescued.into_iter().map(Ok));
         }
@@ -940,6 +954,402 @@ mod tests {
         assert!(
             files.is_empty(),
             "the tracked-file rescue must anchor the pattern at the cwd too: {files:?}"
+        );
+    }
+
+    fn is_case_insensitive(dir: &Path) -> bool {
+        let probe = dir.join("CaseProbe.tmp");
+        fs::write(&probe, "").unwrap();
+        let insensitive = dir.join("caseprobe.tmp").exists();
+        fs::remove_file(&probe).unwrap();
+        insensitive
+    }
+
+    fn track_ignored_file(dir: &Path, relative: &str) {
+        write_file(&dir.join(relative));
+        git_in(dir, ["add", "-f", relative]);
+    }
+
+    #[test]
+    fn test_tracked_file_is_excluded_by_its_directory_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "vendor/lib.js");
+        fs::rename(dir.path().join("vendor"), dir.path().join("VENDOR")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "vendor/\nVENDOR/\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &["VENDOR/"]);
+
+        assert!(
+            files.is_empty(),
+            "VENDOR/ names the directory on disk, so the tracked file under it stays excluded: {files:?}"
+        );
+    }
+
+    #[test]
+    fn test_tracked_file_is_excluded_by_its_file_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "Tracked.env");
+        fs::rename(
+            dir.path().join("Tracked.env"),
+            dir.path().join("tracked.env"),
+        )
+        .unwrap();
+        fs::write(dir.path().join(".gitignore"), "Tracked.env\ntracked.env\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &["tracked.env"]);
+
+        assert!(
+            files.is_empty(),
+            "tracked.env names the file on disk, so it stays excluded: {files:?}"
+        );
+    }
+
+    #[test]
+    fn test_tracked_file_is_rescued_once_under_its_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "vendor/lib.js");
+        fs::rename(dir.path().join("vendor"), dir.path().join("VENDOR")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "vendor/\nVENDOR/\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &[]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("VENDOR/lib.js")],
+            "the rescued file must carry the spelling on disk"
+        );
+    }
+
+    #[test]
+    fn test_tracked_file_seen_by_the_walk_is_not_rescued_again_under_another_spelling() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "vendor/lib.js");
+        fs::rename(
+            dir.path().join("vendor/lib.js"),
+            dir.path().join("vendor/Lib.js"),
+        )
+        .unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &[]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("vendor/Lib.js")],
+            "one file on disk is one entry, whatever the index calls it"
+        );
+    }
+
+    #[test]
+    fn test_tracked_file_is_excluded_by_the_spelling_in_the_index() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "SRC/lib.js");
+        fs::rename(dir.path().join("SRC"), dir.path().join("src")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "SRC/\nsrc/\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &["SRC/"]);
+
+        assert!(
+            files.is_empty(),
+            "SRC/ matches the spelling in the index, so the file stays excluded: {files:?}"
+        );
+    }
+
+    #[test]
+    fn test_argument_is_excluded_by_the_spelling_as_typed() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("vendor/lib.js"));
+        let typed = dir.path().join("VENDOR");
+
+        let walked = walk_from(dir.path(), &[&typed], &["VENDOR/"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "VENDOR/ matches the argument as typed: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![typed]);
+    }
+
+    #[test]
+    fn test_file_argument_is_excluded_by_the_spelling_as_typed() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("style.min.js"));
+        let typed_file = dir.path().join("STYLE.MIN.JS");
+
+        let walked = walk_from(dir.path(), &[&typed_file], &["STYLE.MIN.JS"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "the pattern matches the file name as typed: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![typed_file]);
+    }
+
+    #[test]
+    fn test_file_argument_outside_cwd_is_excluded_by_the_name_as_typed() {
+        let dir = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("style.min.js"));
+        let typed = dir.path().join("STYLE.MIN.JS");
+
+        let walked = walk_from(cwd.path(), &[&typed], &["STYLE.MIN.JS"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "the name as typed matches: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![typed]);
+    }
+
+    #[test]
+    fn test_pattern_below_a_directory_argument_is_anchored_at_the_spelling_as_typed() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("vendor/sub/x.js"));
+        write_file(&dir.path().join("vendor/keep.js"));
+
+        let files = walk_files_from(dir.path(), &[&dir.path().join("VENDOR")], &["VENDOR/sub/"]);
+
+        assert_eq!(files, vec![dir.path().join("VENDOR/keep.js")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_file_through_a_symlink_leaving_cwd_is_excluded_by_the_link_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        let canonical_dir = dir.path().canonicalize().unwrap();
+        let cwd = canonical_dir.join("cwd");
+        let outside = canonical_dir.join("outside");
+        write_file(&outside.join("x.csv"));
+        fs::create_dir(&cwd).unwrap();
+        std::os::unix::fs::symlink(&outside, cwd.join("data")).unwrap();
+        let typed = cwd.join("DATA/x.csv");
+
+        let walked = walk_from(&cwd, &[&typed], &["data/"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "data/ is the link on disk: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![typed]);
+    }
+
+    #[test]
+    fn test_argument_in_another_unicode_form_is_matched_by_the_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let decomposed = dir.path().join("か\u{3099}.txt");
+        write_file(&decomposed);
+        let composed = dir.path().join("\u{304c}.txt");
+        if !composed.exists() {
+            return;
+        }
+
+        let walked = walk_from(dir.path(), &[&composed], &["\u{304c}.txt"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "the pattern in NFC must exclude the file stored in NFD: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![composed]);
+    }
+
+    #[test]
+    fn test_tracked_file_is_rescued_once_under_the_spelling_the_index_and_disk_share() {
+        let dir = TempDir::new().unwrap();
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "vendor/lib.js");
+        fs::write(dir.path().join(".gitignore"), "vendor/\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &[]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("vendor/lib.js")],
+            "an ignored tracked file is rescued exactly once"
+        );
+    }
+
+    #[test]
+    fn test_names_differing_only_in_case_stay_separate_on_a_case_sensitive_filesystem() {
+        let dir = TempDir::new().unwrap();
+        if is_case_insensitive(dir.path()) {
+            return;
+        }
+        git_init(dir.path());
+        track_ignored_file(dir.path(), "Vendor/a.js");
+        track_ignored_file(dir.path(), "vendor/b.js");
+        fs::write(dir.path().join(".gitignore"), "Vendor/\nvendor/\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &["vendor/"]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("Vendor/a.js")],
+            "vendor/ must not exclude the different directory Vendor/"
+        );
+    }
+
+    #[test]
+    fn test_hard_linked_names_are_matched_separately() {
+        let dir = TempDir::new().unwrap();
+        git_init(dir.path());
+        write_file(&dir.path().join("a.txt"));
+        fs::hard_link(dir.path().join("a.txt"), dir.path().join("b.txt")).unwrap();
+        git_in(dir.path(), ["add", "-f", "a.txt", "b.txt"]);
+        fs::write(dir.path().join(".gitignore"), "a.txt\nb.txt\n").unwrap();
+
+        let files = walk_files_from(dir.path(), &[dir.path()], &["a.txt"]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("b.txt")],
+            "two names for one inode are two files: excluding one must not exclude the other"
+        );
+    }
+
+    #[test]
+    fn test_directory_argument_is_matched_by_its_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("vendor/lib.js"));
+        let typed = dir.path().join("VENDOR");
+
+        let walked = walk_from(dir.path(), &[&typed], &["vendor/"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "VENDOR is the excluded directory vendor: {:?}",
+            walked.entries
+        );
+        assert_eq!(
+            walked.excluded_arguments,
+            vec![typed],
+            "the skipped argument is reported as typed"
+        );
+    }
+
+    #[test]
+    fn test_one_directory_given_in_two_spellings_is_counted_once() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("vendor/lib.js"));
+        let upper = dir.path().join("VENDOR");
+        let lower = dir.path().join("vendor");
+
+        let walked = walk_from(dir.path(), &[&upper, &lower], &["vendor/"]);
+
+        assert_eq!(
+            walked.excluded_arguments,
+            vec![upper],
+            "VENDOR and vendor are one place, counted once"
+        );
+    }
+
+    #[test]
+    fn test_file_argument_is_matched_by_its_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("style.min.js"));
+        write_file(&dir.path().join("vendor/lib.js"));
+        let typed_file = dir.path().join("STYLE.MIN.JS");
+        let typed_below_directory = dir.path().join("VENDOR/lib.js");
+
+        let walked = walk_from(
+            dir.path(),
+            &[&typed_file, &typed_below_directory],
+            &["*.min.js", "vendor/"],
+        );
+
+        assert!(
+            walked.entries.is_empty(),
+            "both files are excluded on disk: {:?}",
+            walked.entries
+        );
+        assert_eq!(
+            walked.excluded_arguments,
+            vec![typed_file, typed_below_directory]
+        );
+    }
+
+    #[test]
+    fn test_file_argument_outside_cwd_is_matched_by_its_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let cwd = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("style.min.js"));
+        let typed = dir.path().join("STYLE.MIN.JS");
+
+        let walked = walk_from(cwd.path(), &[&typed], &["*.min.js"]);
+
+        assert!(
+            walked.entries.is_empty(),
+            "a file outside the cwd is matched by the name it has on disk: {:?}",
+            walked.entries
+        );
+        assert_eq!(walked.excluded_arguments, vec![typed]);
+    }
+
+    #[test]
+    fn test_pattern_below_a_directory_argument_is_anchored_at_its_name_on_disk() {
+        let dir = TempDir::new().unwrap();
+        if !is_case_insensitive(dir.path()) {
+            return;
+        }
+        write_file(&dir.path().join("vendor/sub/x.js"));
+        write_file(&dir.path().join("vendor/keep.js"));
+
+        let files = walk_files_from(dir.path(), &[&dir.path().join("VENDOR")], &["vendor/sub/"]);
+
+        assert_eq!(
+            files,
+            vec![dir.path().join("VENDOR/keep.js")],
+            "vendor/sub/ must apply under the argument VENDOR"
         );
     }
 
