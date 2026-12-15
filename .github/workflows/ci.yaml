@@ -80,3 +80,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test update-homebrew-formula.sh
         run: bash scripts/test-update-homebrew-formula.sh
+      - name: Test the action's run step
+        run: bash scripts/test-action-run.sh
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          # Not Cargo.toml: fini reports one of its clippy lint names as a marker comment.
+          files: LICENSE
+      - name: Check fini is on PATH
+        run: fini --version

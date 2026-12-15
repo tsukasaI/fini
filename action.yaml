@@ -142,6 +142,11 @@ runs:
         FINI_FILES: ${{ inputs.files }}
       run: |
         set -euo pipefail
+        TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        # The leading newline: the runner only recognises the resume line at the start of a line,
+        # and fini's output may not end in one.
+        trap 'printf "\n::%s::\n" "$TOKEN"' EXIT
+        echo "::stop-commands::$TOKEN"
         # Array, not an unquoted expansion: multiple paths still work without shell metacharacter
         # interpretation; read -ra does pure word-splitting.
         FILES_ARR=()
@@ -150,8 +155,10 @@ runs:
         fi
         # `--` ends option parsing: a word from a changed-files list that starts with `-`
         # (a file named `--no-detect-secrets`) must stay a path, not become a fini option.
+        # `2>&1`: stdout and stderr are separate pipes, so a late stderr line could be read after
+        # the resume line.
         if [ "$FINI_CHECK" = "true" ]; then
-          fini --check -- "${FILES_ARR[@]}"
+          fini --check -- "${FILES_ARR[@]}" 2>&1
         else
-          fini -- "${FILES_ARR[@]}"
+          fini -- "${FILES_ARR[@]}" 2>&1
         fi
