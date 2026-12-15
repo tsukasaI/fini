@@ -59,7 +59,12 @@ fn walk_paths_from(
             continue;
         }
 
-        let root = Path::new(path);
+        // Not `path` as typed: `ignore` reads a bare `-` as stdin.
+        let root = if Path::new(path) == Path::new("-") {
+            Path::new("./-")
+        } else {
+            Path::new(path)
+        };
         let anchored_root = canonical_cwd
             .and_then(|cwd| cwd_relative(root, cwd, &mut canonical_parent_cache))
             .unwrap_or_default();
@@ -79,7 +84,7 @@ fn walk_paths_from(
             anchored_root,
         };
 
-        let mut builder = WalkBuilder::new(path);
+        let mut builder = WalkBuilder::new(root);
         builder
             // --hidden does not override git_ignore/git_global/git_exclude: a user's own or
             // global ignore (often listing ".env") still hides a file. Deliberate (#101).

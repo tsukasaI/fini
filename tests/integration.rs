@@ -5199,3 +5199,125 @@ fn test_check_names_the_removed_newline_of_a_newline_only_file() {
         stdout_of(&output)
     );
 }
+
+#[test]
+fn test_dash_named_file_argument_is_checked() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("-"), "x  \nTODO: y\n").unwrap();
+    fs::write(dir.path().join("ok.txt"), "ok\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--check", "--", "-", "ok.txt"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a file named `-` must be checked as a path: {}",
+        stdout_of(&output)
+    );
+    assert!(
+        stdout_of(&output).contains("Error: ./-\n"),
+        "the report must name the `-` file: {}",
+        stdout_of(&output)
+    );
+
+    let clean = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--check", "--", "ok.txt"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "without the `-` file the check must pass: {}",
+        stdout_of(&clean)
+    );
+}
+
+#[test]
+fn test_exclude_applies_under_a_directory_named_dash() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("-/gen")).unwrap();
+    fs::write(dir.path().join("-/gen/x.txt"), "x  \n").unwrap();
+    fs::write(dir.path().join("-/keep.txt"), "y  \n").unwrap();
+    fs::write(dir.path().join("fini.toml"), "exclude = [\"gen/\"]\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--", "-"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "fix mode must succeed: {}",
+        stdout_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("-/gen/x.txt")).unwrap(),
+        "x  \n",
+        "an excluded file under a directory named `-` must stay untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("-/keep.txt")).unwrap(),
+        "y\n",
+        "a file under a directory named `-` must still be fixed"
+    );
+}
+
+#[test]
+fn test_dash_directory_with_trailing_slash_is_checked() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("-")).unwrap();
+    fs::write(dir.path().join("-/a.txt"), "x  \n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--check", "--", "-/"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a directory named `-` given as `-/` must be walked: {}",
+        stdout_of(&output)
+    );
+}
+
+#[test]
+fn test_option_like_file_name_after_double_dash_is_a_path() {
+    let dir = TempDir::new().unwrap();
+    let named = dir.path().join("--fix-code-blocks");
+    let markdown = dir.path().join("a.md");
+    fs::write(&named, "a  \n").unwrap();
+    fs::write(&markdown, "# T\n\n```\ncode\n```\n").unwrap();
+
+    let output = fini_cmd()
+        .current_dir(dir.path())
+        .args(["--", "--fix-code-blocks", "a.md"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "fix mode must succeed: {}",
+        stdout_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(&named).unwrap(),
+        "a\n",
+        "the option-like file name must be fixed as a file"
+    );
+    assert_eq!(
+        fs::read_to_string(&markdown).unwrap(),
+        "# T\n\n```\ncode\n```\n",
+        "the file name must not have been taken as --fix-code-blocks"
+    );
+}

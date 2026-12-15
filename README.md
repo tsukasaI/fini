@@ -55,6 +55,13 @@ Both hooks use `language: system`: they run whichever `fini` is on your
 (`cargo install --locked --git https://github.com/tsukasaI/fini --tag v0.9.0`,
 or via Homebrew/Nix as above) and keep it updated.
 
+The hooks end their entry with `--`, so every staged file name is read as a
+path. Configure fini through `fini.toml` rather than the hook's `args:`:
+pre-commit places args after `--`, where fini would read them as paths and
+exit 2 on a missing path. The remaining file names, and any arg that names
+an existing path, are still processed, so fix mode rewrites them before
+fini exits 2. Remove `args:` before updating `rev`.
+
 ## Usage
 
 ```bash
@@ -350,7 +357,7 @@ Claude Code edits them, add to `.claude/settings.json` (requires [`jq`](https://
       "matcher": "Edit|Write",
       "hooks": [{
         "type": "command",
-        "command": "jq -r '.tool_input.file_path // empty' | xargs -I{} fini {}"
+        "command": "jq -r '.tool_input.file_path // empty' | xargs -I{} fini -- {}"
       }]
     }]
   }
