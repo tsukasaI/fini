@@ -1,4 +1,6 @@
+use super::location::DirectoryListings;
 use ignore::overrides::{Override, OverrideBuilder};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,7 @@ pub(super) fn is_excluded_argument(
     argument: &Path,
     anchored_root: &Path,
     excludes: Option<&Override>,
+    directory_listings: &mut DirectoryListings,
 ) -> bool {
     let Some(excludes) = excludes else {
         return false;
@@ -55,9 +58,10 @@ pub(super) fn is_excluded_argument(
         // its name, as a walk of its directory would match it, so `*.snap`
         // applies and `vendor/` cannot.
         return !is_dir
-            && argument
-                .file_name()
-                .is_some_and(|name| excludes.matched(Path::new(name), false).is_ignore());
+            && directory_listings
+                .disk_file_name(argument)
+                .or_else(|| argument.file_name().map(OsStr::to_os_string))
+                .is_some_and(|name| excludes.matched(Path::new(&name), false).is_ignore());
     }
     for path in anchored_root.ancestors() {
         if path.as_os_str().is_empty() {

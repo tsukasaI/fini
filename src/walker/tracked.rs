@@ -1,6 +1,6 @@
 use super::exclude::AnchoredExcludes;
 use super::hidden::Hidden;
-use super::location::{CanonicalParentCache, dedup_key};
+use super::location::{CanonicalParentCache, DirectoryListings, dedup_key};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +20,7 @@ pub(super) fn rescue_tracked_files(
     excludes: &AnchoredExcludes,
     seen: &mut HashSet<PathBuf>,
     canonical_parent_cache: &mut CanonicalParentCache,
+    directory_listings: &mut DirectoryListings,
 ) -> Vec<PathBuf> {
     let mut rescued: Vec<PathBuf> = vec![];
     for relative in git_tracked_files_relative(root) {
@@ -30,18 +31,36 @@ pub(super) fn rescue_tracked_files(
             continue;
         }
 
+        // Not redundant with the same check on the on-disk name below: that one has to list
+        // directories first, which is slow in a repository with many tracked dotfiles.
         if hidden == Hidden::Skip && has_hidden_component(&relative) {
             continue;
         }
 
-        let absolute = root.join(&relative);
+        let as_indexed = root.join(&relative);
+        if seen.contains(&dedup_key(&as_indexed, canonical_parent_cache)) {
+            continue;
+        }
+        if fs::symlink_metadata(&as_indexed).is_err() {
+            continue;
+        }
+
+        // The index may spell a name differently from the disk; every check below must see the
+        // name on disk, as the walk does.
+        let Some(on_disk) = directory_listings.disk_path_below(root, &relative) else {
+            continue;
+        };
+        if hidden == Hidden::Skip && has_hidden_component(&on_disk) {
+            continue;
+        }
+        let absolute = root.join(&on_disk);
 
         let key = dedup_key(&absolute, canonical_parent_cache);
         if seen.contains(&key) {
             continue;
         }
 
-        if is_ancestor_blocked(&absolute, root, excludes) {
+        if is_ancestor_excluded(&absolute, root, excludes) {
             continue;
         }
         if excludes.matches(&absolute, false) {
@@ -61,19 +80,14 @@ pub(super) fn rescue_tracked_files(
 }
 
 // The primary walk prunes an excluded directory before testing any
-// file under it, and never descends a symlinked directory (issue
-// #35). Both are properties of the path, so check every ancestor
-// between the file and root, not just the file path.
-fn is_ancestor_blocked(absolute: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
-    for ancestor in absolute.ancestors().skip(1).take_while(|a| *a != root) {
-        let is_symlink_or_unreadable = fs::symlink_metadata(ancestor)
-            .map(|m| m.is_symlink())
-            .unwrap_or(true);
-        if is_symlink_or_unreadable || excludes.matches(ancestor, true) {
-            return true;
-        }
-    }
-    false
+// file under it. That is a property of the path, so check every
+// ancestor between the file and root, not just the file path.
+fn is_ancestor_excluded(absolute: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
+    absolute
+        .ancestors()
+        .skip(1)
+        .take_while(|a| *a != root)
+        .any(|ancestor| excludes.matches(ancestor, true))
 }
 
 // GIT_CEILING_DIRECTORIES is deliberately absent: it only bounds upward repo discovery and never
