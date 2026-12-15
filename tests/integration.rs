@@ -5424,3 +5424,274 @@ fn test_option_like_file_name_after_double_dash_is_a_path() {
         "the file name must not have been taken as --fix-code-blocks"
     );
 }
+
+const DIRTY: &str = "a  \n";
+const FIXED: &str = "a\n";
+
+fn nested_braces(count: usize) -> String {
+    format!("{}{}\n", "{".repeat(count), "}".repeat(count))
+}
+
+fn assert_ignore_file_refused(output: &Output, dir: &Path, untouched: &[&str]) {
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "an unreasonable ignore file must end the run with exit 2: {}",
+        stderr_of(output)
+    );
+    for name in untouched {
+        assert_eq!(
+            fs::read_to_string(dir.join(name)).unwrap(),
+            DIRTY,
+            "{name} must not be processed once an ignore file is refused"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ignore_file_symlinked_to_dev_null_is_refused() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    std::os::unix::fs::symlink("/dev/null", dir.path().join(".ignore")).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+    assert!(
+        stderr_of(&output).contains(".ignore"),
+        "the error must name the ignore file: {}",
+        stderr_of(&output)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ignore_file_symlinked_to_dev_zero_is_refused() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", dir.path().join(".ignore")).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ignore_file_symlinked_to_regular_file_still_applies() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("rules.txt"), "skip.txt\n").unwrap();
+    std::os::unix::fs::symlink("rules.txt", dir.path().join(".ignore")).unwrap();
+    fs::write(dir.path().join("skip.txt"), DIRTY).unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a symlink to a regular file is an ordinary ignore file: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("skip.txt")).unwrap(),
+        DIRTY,
+        "the rules behind the link must still exclude skip.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "a file the rules do not name must be fixed"
+    );
+}
+
+#[test]
+fn test_ignore_file_over_one_mib_in_a_subdirectory_is_refused() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(
+        dir.path().join("sub/.ignore"),
+        format!("#{}\n", "x".repeat(1_048_577)),
+    )
+    .unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+}
+
+#[test]
+fn test_ignore_file_of_exactly_one_mib_is_accepted() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    let content = format!("#{}\n", "x".repeat(1_048_574));
+    assert_eq!(
+        content.len(),
+        1_048_576,
+        "the fixture must be exactly 1 MiB"
+    );
+    fs::write(dir.path().join(".ignore"), content).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an ignore file of exactly 1 MiB is within the limit: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "the run must have processed the file"
+    );
+}
+
+#[test]
+fn test_ignore_file_with_deeply_nested_braces_is_refused() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::write(dir.path().join(".ignore"), nested_braces(20_000)).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+}
+
+#[test]
+fn test_gitignore_with_deeply_nested_braces_is_refused() {
+    let dir = TempDir::new().unwrap();
+    clean_git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::write(dir.path().join(".gitignore"), nested_braces(20_000)).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+}
+
+#[test]
+fn test_git_info_exclude_with_deeply_nested_braces_is_refused() {
+    let dir = TempDir::new().unwrap();
+    clean_git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::create_dir_all(dir.path().join(".git/info")).unwrap();
+    fs::write(dir.path().join(".git/info/exclude"), nested_braces(20_000)).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_ignore_file_refused(&output, dir.path(), &["a.txt"]);
+}
+
+#[test]
+fn test_ignore_file_with_one_hundred_braces_is_accepted() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::write(dir.path().join(".ignore"), nested_braces(100)).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "100 braces is the limit, not over it: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "the run must have processed the file"
+    );
+}
+
+#[test]
+fn test_bad_ignore_file_in_the_parent_of_the_argument_is_refused() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/a.txt"), DIRTY).unwrap();
+    fs::write(dir.path().join(".ignore"), nested_braces(20_000)).unwrap();
+
+    let output = fini_cmd().arg(dir.path().join("sub")).output().unwrap();
+
+    assert_ignore_file_refused(&output, &dir.path().join("sub"), &["a.txt"]);
+}
+
+#[test]
+fn test_bad_ignore_file_inside_an_excluded_directory_is_not_checked() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::create_dir(dir.path().join("vendor")).unwrap();
+    fs::write(dir.path().join("vendor/.ignore"), nested_braces(20_000)).unwrap();
+    fs::write(dir.path().join("vendor/b.txt"), DIRTY).unwrap();
+
+    let output = fini_cmd()
+        .args(["--exclude", "vendor/"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "an excluded directory is never entered, so its ignore file is not read: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "the other file must be fixed"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("vendor/b.txt")).unwrap(),
+        DIRTY,
+        "the excluded directory must stay untouched"
+    );
+}
+
+#[test]
+fn test_comment_line_with_many_braces_in_an_ignore_file_is_accepted() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::write(
+        dir.path().join(".ignore"),
+        format!("#{}\n", "{".repeat(500)),
+    )
+    .unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a comment is not a pattern, so its braces do not count: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "the run must have processed the file"
+    );
+}
+
+#[test]
+fn test_directory_named_ignore_is_passed_over() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.txt"), DIRTY).unwrap();
+    fs::create_dir(dir.path().join(".ignore")).unwrap();
+
+    let output = fini_cmd().arg(dir.path()).output().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a directory named .ignore is harmless to the crate: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        FIXED,
+        "the run must have processed the file"
+    );
+}
