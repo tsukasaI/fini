@@ -400,11 +400,13 @@ never fails on detection-only problems (TODOs, debug code, secrets) — always u
 
 While fini runs, the action turns off workflow commands, so file names and
 content in its output stay plain text. A workflow that calls `fini` in its own
-`run:` step does not get this; add the same lines there:
+`run:` step does not get this. Give fini its own step with the same lines;
+workflow commands stay off until that step ends:
 
 ```yaml
 - run: |
     TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    [ -n "$TOKEN" ]
     trap 'printf "\n::%s::\n" "$TOKEN"' EXIT
     echo "::stop-commands::$TOKEN"
     fini --check -- . 2>&1
