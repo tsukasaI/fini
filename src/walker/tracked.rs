@@ -41,12 +41,18 @@ pub(super) fn rescue_tracked_files(
         if seen.contains(&dedup_key(&as_indexed, canonical_parent_cache)) {
             continue;
         }
-        if fs::symlink_metadata(&as_indexed).is_err() {
+        if is_excluded(&as_indexed, root, excludes) {
+            continue;
+        }
+        // symlink_metadata (not metadata): the primary walk never follows
+        // symlinks into content outside the tree (issue #35), so neither
+        // may this rescue.
+        if !fs::symlink_metadata(&as_indexed).is_ok_and(|m| m.is_file()) {
             continue;
         }
 
-        // The index may spell a name differently from the disk; every check below must see the
-        // name on disk, as the walk does.
+        // The index may spell a name differently from the disk; an exclude matching either
+        // spelling applies, and so does the hidden check.
         let Some(on_disk) = directory_listings.disk_path_below(root, &relative) else {
             continue;
         };
@@ -56,27 +62,18 @@ pub(super) fn rescue_tracked_files(
         let absolute = root.join(&on_disk);
 
         let key = dedup_key(&absolute, canonical_parent_cache);
-        if seen.contains(&key) {
+        if seen.contains(&key) || is_excluded(&absolute, root, excludes) {
             continue;
         }
 
-        if is_ancestor_excluded(&absolute, root, excludes) {
-            continue;
-        }
-        if excludes.matches(&absolute, false) {
-            continue;
-        }
-
-        // symlink_metadata (not metadata): the primary walk never follows
-        // symlinks into content outside the tree (issue #35), so neither
-        // may this rescue.
-        let is_file = fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_file());
-        if is_file {
-            seen.insert(key);
-            rescued.push(absolute);
-        }
+        seen.insert(key);
+        rescued.push(absolute);
     }
     rescued
+}
+
+fn is_excluded(path: &Path, root: &Path, excludes: &AnchoredExcludes) -> bool {
+    is_ancestor_excluded(path, root, excludes) || excludes.matches(path, false)
 }
 
 // The primary walk prunes an excluded directory before testing any

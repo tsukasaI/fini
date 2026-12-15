@@ -8,33 +8,86 @@ use std::path::{Component, Path, PathBuf};
 // and vendor/../src name places the text doesn't show, and matching the text let a directory
 // above the project exclude a file (#273). The final component stays unresolved (dedup_key): a
 // symlink is matched where it sits, not where it points.
-pub(super) fn cwd_relative(
+fn cwd_relative(
     argument: &Path,
     canonical_cwd: &Path,
     canonical_parent_cache: &mut CanonicalParentCache,
-    directory_listings: &mut DirectoryListings,
 ) -> Option<PathBuf> {
-    canonical_location(argument, canonical_parent_cache, directory_listings)?
+    canonical_location(argument, canonical_parent_cache)?
         .strip_prefix(canonical_cwd)
         .ok()
         .map(Path::to_path_buf)
         .or_else(|| typed_below_cwd(argument, canonical_cwd))
 }
 
-// The final name is the one on disk, so that VENDOR and vendor are one place on a
-// case-insensitive filesystem; exclude patterns are matched against it.
-pub(super) fn canonical_location(
+// The paths an exclude pattern is tried against for an argument, relative to the cwd. The first
+// is the path as given: it is what excluded an argument before names on disk counted, and must
+// keep doing so. The second spells every component as on disk, following symlinks. An empty path
+// is an argument outside the cwd. Listings are read only when `match_disk_spelling`, so a run
+// without exclude patterns lists nothing.
+pub(super) fn anchored_candidates(
+    argument: &Path,
+    canonical_cwd: Option<&Path>,
+    canonical_parent_cache: &mut CanonicalParentCache,
+    directory_listings: &mut DirectoryListings,
+    match_disk_spelling: bool,
+) -> Vec<PathBuf> {
+    let as_given = canonical_cwd
+        .and_then(|cwd| cwd_relative(argument, cwd, canonical_parent_cache))
+        .unwrap_or_default();
+    let mut candidates = vec![as_given.clone()];
+    if match_disk_spelling
+        && !as_given.as_os_str().is_empty()
+        && let Some(cwd) = canonical_cwd
+    {
+        let on_disk = spell_on_disk(cwd, &as_given, directory_listings);
+        if on_disk != as_given {
+            candidates.push(on_disk);
+        }
+    }
+    candidates
+}
+
+// A component with no name on disk keeps its typed spelling.
+fn spell_on_disk(
+    canonical_cwd: &Path,
+    relative: &Path,
+    directory_listings: &mut DirectoryListings,
+) -> PathBuf {
+    let mut directory = canonical_cwd.to_path_buf();
+    let mut on_disk = PathBuf::new();
+    for component in relative.components() {
+        let name = component.as_os_str();
+        let spelled = directory_listings
+            .disk_name(&directory, name)
+            .unwrap_or_else(|| name.to_os_string());
+        directory.push(&spelled);
+        on_disk.push(&spelled);
+    }
+    on_disk
+}
+
+// Keys an excluded argument, so that VENDOR and vendor on a case-insensitive filesystem count
+// once.
+pub(super) fn disk_location(
     argument: &Path,
     canonical_parent_cache: &mut CanonicalParentCache,
     directory_listings: &mut DirectoryListings,
 ) -> Option<PathBuf> {
+    let location = canonical_location(argument, canonical_parent_cache)?;
+    let on_disk = directory_listings.disk_file_name(&location);
+    Some(match (location.parent(), on_disk) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => location,
+    })
+}
+
+fn canonical_location(
+    argument: &Path,
+    canonical_parent_cache: &mut CanonicalParentCache,
+) -> Option<PathBuf> {
     if argument.file_name().is_some() {
-        let location = dedup_key(argument, canonical_parent_cache);
-        let on_disk = directory_listings.disk_file_name(&location);
-        Some(match (location.parent(), on_disk) {
-            (Some(parent), Some(name)) => parent.join(name),
-            _ => location,
-        })
+        Some(dedup_key(argument, canonical_parent_cache))
     } else {
         // Not `dedup_key`: for `.`, `..` or `src/..` it has no final
         // component to keep and would return the parent it resolved.
