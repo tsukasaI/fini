@@ -150,6 +150,8 @@ instead: patterns apply to what is found under a directory argument, and a
 file passed by name is matched by its file name only (`*.snap` applies,
 `vendor/` does not).
 
+A pattern may contain at most 100 `{`; more is an error (exit 2).
+
 ### Priority
 
 CLI arguments > `fini.toml` > defaults
@@ -159,6 +161,9 @@ CLI arguments > `fini.toml` > defaults
 Searches upward from current directory, stops at git root. Outside a
 git repository (no `.git` in any ancestor), only the current directory
 is checked.
+
+A `fini.toml` over 1 MiB, discovered or passed with `--config`, is an error
+(exit 2).
 
 A discovered `fini.toml` that is a symlink, or anything else that is not a
 regular file, is skipped with a warning on stderr, and the search continues
