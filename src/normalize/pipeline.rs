@@ -18,7 +18,7 @@ pub struct NormalizeConfig {
     pub detect_bidi: bool,
     pub max_line_length: Option<usize>,
     /// Larger files are skipped, not buffered: normalization makes several full-length copies and
-    /// CHUNK_SIZE files run in parallel, so a multi-GB text file can OOM (#103).
+    /// several files run in parallel, so a multi-GB text file can OOM (#103).
     pub max_file_size: u64,
 }
 
