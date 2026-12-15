@@ -336,6 +336,13 @@ from `fini.toml` prints a warning to stderr that `--quiet` does not suppress.
   git repository. One exception: a file git already tracks is scanned even
   if a `.ignore` file lists it
 
+An ignore file (`.ignore`, `.gitignore` or `.git/info/exclude`) that is not a
+regular file, is over 1 MiB, or has a line with more than 100 `{` is an error
+(exit 2), and nothing is processed. This applies to a directory argument and
+the directories above it, and to a `.gitignore` outside a git repository too.
+Ignore files in excluded, ignored or skipped hidden subdirectories are not
+checked.
+
 Skipped binary / non-UTF-8 / symlink files are counted in the run summary;
 use `--verbose` to list them individually with the skip reason. Arguments
 skipped by an exclude pattern are counted there too (`N arguments excluded`)

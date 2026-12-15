@@ -1,5 +1,6 @@
 use super::exclude::{AnchoredExcludes, build_excludes, is_excluded_argument};
 use super::hidden::Hidden;
+use super::ignore_file::check_ignore_files;
 use super::location::{CanonicalParentCache, canonical_location, cwd_relative, dedup_key};
 use super::tracked::rescue_tracked_files;
 use ignore::WalkBuilder;
@@ -7,6 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 pub struct Walked {
     pub entries: Vec<io::Result<PathBuf>>,
@@ -16,9 +18,9 @@ pub struct Walked {
 // Exclude patterns are matched relative to the cwd for every argument inside it; an argument
 // outside it anchors them at itself (a file argument, at its directory).
 //
-// Err for a fatal configuration error (an invalid exclude pattern) so callers fail closed
-// instead of walking with no excludes. Per-entry errors (permission denied on a subdirectory)
-// come back as Err elements, not an aborted walk.
+// Err for a fatal configuration error (an invalid exclude pattern, a refused ignore file) so
+// callers fail closed instead of walking without those rules. Per-entry errors (permission
+// denied on a subdirectory) come back as Err elements, not an aborted walk.
 pub fn walk_paths(
     paths: &[String],
     exclude_patterns: &[String],
@@ -95,14 +97,30 @@ fn walk_paths_from(
             .git_global(true)
             .git_exclude(true);
 
-        if excludes.matcher.is_some() {
+        let ignore_file_error: Arc<OnceLock<io::Error>> = Arc::new(OnceLock::new());
+        if root.is_dir() {
+            let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            for dir in canonical_root.ancestors() {
+                check_ignore_files(dir)?;
+            }
             // Not `builder.overrides`: `ignore` matches an override against
             // the entry path as typed, which is only relative to the cwd for
             // some spellings of the argument.
             let filter = excludes.clone();
+            let failed = Arc::clone(&ignore_file_error);
             builder.filter_entry(move |entry| {
+                if failed.get().is_some() {
+                    return false;
+                }
                 let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-                !filter.matches(entry.path(), is_dir)
+                if filter.matches(entry.path(), is_dir) {
+                    return false;
+                }
+                if is_dir && let Err(error) = check_ignore_files(entry.path()) {
+                    let _ = failed.set(error);
+                    return false;
+                }
+                true
             });
         }
 
@@ -113,6 +131,10 @@ fn walk_paths_from(
             &mut canonical_parent_cache,
             &mut all_files,
         );
+
+        if let Some(error) = ignore_file_error.get() {
+            return Err(io::Error::other(error.to_string()));
+        }
 
         // Known gap: a .ignore file (as opposed to .gitignore) is not consulted, so a tracked
         // file it excludes is still rescued.
