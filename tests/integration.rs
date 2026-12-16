@@ -4824,134 +4824,252 @@ fn test_rescue_does_not_run_submodule_fsmonitor_hook() {
     );
 }
 
+// A partial clone whose .gitmodules blob is missing, so `ls-files --recurse-submodules` needs a
+// lazy fetch, plus a `git` wrapper that imitates versions ignoring GIT_NO_LAZY_FETCH.
+#[cfg(unix)]
+struct LazyFetchFixture {
+    src: TempDir,
+    scratch: TempDir,
+    marker: PathBuf,
+    transport: PathBuf,
+    wrapper_dir: PathBuf,
+    path_var: std::ffi::OsString,
+}
+
+#[cfg(unix)]
+impl LazyFetchFixture {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let src = TempDir::new().unwrap();
+        clean_git(src.path(), &["init", "-q"]);
+        fs::write(
+            src.path().join(".gitmodules"),
+            "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+        )
+        .unwrap();
+        fs::write(src.path().join("todo.txt"), "// TODO: ordinary\n").unwrap();
+        clean_git(src.path(), &["add", ".gitmodules", "todo.txt"]);
+        let gitlink = format!("160000,{},sub", "1".repeat(40));
+        clean_git(
+            src.path(),
+            &["update-index", "--add", "--cacheinfo", &gitlink],
+        );
+        clean_git_with_ident(src.path(), &["commit", "-q", "-m", "init"]);
+        clean_git(src.path(), &["config", "uploadpack.allowFilter", "true"]);
+
+        let scratch = TempDir::new().unwrap();
+        let marker = scratch.path().join("marker");
+        let transport = scratch.path().join("transport.sh");
+        fs::write(
+            &transport,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&transport, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_var = std::env::var_os("PATH").unwrap();
+        let real_git = std::env::split_paths(&path_var)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git must be on PATH");
+        let wrapper_dir = scratch.path().join("wrapper");
+        fs::create_dir(&wrapper_dir).unwrap();
+        let wrapper = wrapper_dir.join("git");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{}' \"$@\"\n",
+                real_git.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+        Self {
+            src,
+            scratch,
+            marker,
+            transport,
+            wrapper_dir,
+            path_var,
+        }
+    }
+
+    // A fresh clone per call: a control that fetches successfully fills the missing object in.
+    fn clone_with(&self, name: &str, settings: &[(&str, &str)]) -> PathBuf {
+        let clone = self.scratch.path().join(name);
+        clean_git(
+            self.scratch.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "clone",
+                "-q",
+                "--no-checkout",
+                "--filter=blob:none",
+                &format!("file://{}", self.src.path().display()),
+                clone.to_str().unwrap(),
+            ],
+        );
+        // The index lists .gitmodules but the blob is missing and the worktree has no copy, so
+        // reading it during ls-files --recurse-submodules triggers a lazy fetch.
+        clean_git(&clone, &["read-tree", "HEAD"]);
+        fs::write(clone.join("todo.txt"), "// TODO: ordinary\n").unwrap();
+        for (key, value) in settings {
+            clean_git(&clone, &["config", key, value]);
+        }
+        clone
+    }
+
+    fn transport_alias(&self) -> String {
+        format!("!{}", self.transport.display())
+    }
+
+    fn control(&self, clone: &Path, env: &[(&str, &str)]) {
+        let mut cmd = Command::new(self.wrapper_dir.join("git"));
+        for var in INHERITED_GIT_ENV {
+            cmd.env_remove(var);
+        }
+        cmd.env_remove("GIT_ALLOW_PROTOCOL")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(env.iter().copied())
+            .arg("-C")
+            .arg(clone)
+            .args(["ls-files", "-z", "--recurse-submodules"])
+            .output()
+            .unwrap();
+    }
+
+    fn fini_check(&self, clone: &Path, env: &[(&str, &str)]) -> Output {
+        let mut search_path = std::ffi::OsString::from(&self.wrapper_dir);
+        search_path.push(":");
+        search_path.push(&self.path_var);
+        fini_cmd()
+            .env("PATH", search_path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(env.iter().copied())
+            .arg("--check")
+            .arg(clone)
+            .output()
+            .unwrap()
+    }
+
+    fn assert_control_ran_transport(&self) {
+        assert!(
+            self.marker.exists(),
+            "control: the transport never started, test proves nothing"
+        );
+        fs::remove_file(&self.marker).unwrap();
+    }
+
+    fn assert_rescue_failed_without_transport(&self, output: &Output) {
+        let stdout = stdout_of(output);
+        let stderr = stderr_of(output);
+        assert!(
+            !self.marker.exists(),
+            "git ls-files started a transport program from the repo-local config: {stdout:?} {stderr:?}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "the TODO must fail --check even when the rescue's git call fails: {stdout:?} {stderr:?}"
+        );
+        assert!(
+            stdout.contains("todo.txt") && stdout.contains("TODO"),
+            "the ordinary file's TODO must still be reported: {stdout:?} {stderr:?}"
+        );
+        assert!(
+            stderr.contains("`git ls-files` failed"),
+            "the refused fetch must surface as the ls-files warning: {stderr:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn test_rescue_does_not_start_transport_when_git_ignores_no_lazy_fetch() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let src = TempDir::new().unwrap();
-    clean_git(src.path(), &["init", "-q"]);
-    fs::write(
-        src.path().join(".gitmodules"),
-        "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
-    )
-    .unwrap();
-    fs::write(src.path().join("todo.txt"), "// TODO: ordinary\n").unwrap();
-    clean_git(src.path(), &["add", ".gitmodules", "todo.txt"]);
-    let gitlink = format!("160000,{},sub", "1".repeat(40));
-    clean_git(
-        src.path(),
-        &["update-index", "--add", "--cacheinfo", &gitlink],
-    );
-    clean_git_with_ident(src.path(), &["commit", "-q", "-m", "init"]);
-    clean_git(src.path(), &["config", "uploadpack.allowFilter", "true"]);
-
-    let scratch = TempDir::new().unwrap();
-    let clone = scratch.path().join("clone");
-    clean_git(
-        scratch.path(),
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "clone",
-            "-q",
-            "--no-checkout",
-            "--filter=blob:none",
-            &format!("file://{}", src.path().display()),
-            clone.to_str().unwrap(),
-        ],
-    );
-    // The index lists .gitmodules but the blob is missing and the worktree has no copy, so
-    // reading it during ls-files --recurse-submodules triggers a lazy fetch.
-    clean_git(&clone, &["read-tree", "HEAD"]);
-    fs::write(clone.join("todo.txt"), "// TODO: ordinary\n").unwrap();
-
-    let marker = scratch.path().join("marker");
-    let transport = scratch.path().join("transport.sh");
-    fs::write(
-        &transport,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&transport, fs::Permissions::from_mode(0o755)).unwrap();
-    clean_git(
-        &clone,
-        &[
-            "config",
+fn test_rescue_does_not_start_uploadpack_when_git_ignores_no_lazy_fetch() {
+    let fixture = LazyFetchFixture::new();
+    let clone = fixture.clone_with(
+        "clone",
+        &[(
             "remote.origin.uploadpack",
-            transport.to_str().unwrap(),
-        ],
+            fixture.transport.to_str().unwrap(),
+        )],
     );
 
-    let path_var = std::env::var_os("PATH").unwrap();
-    let real_git = std::env::split_paths(&path_var)
-        .map(|dir| dir.join("git"))
-        .find(|candidate| candidate.is_file())
-        .expect("git must be on PATH");
-    let wrapper_dir = scratch.path().join("wrapper");
-    fs::create_dir(&wrapper_dir).unwrap();
-    let wrapper = wrapper_dir.join("git");
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{}' \"$@\"\n",
-            real_git.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.control(&clone, &[]);
+    fixture.assert_control_ran_transport();
 
-    // Control: the wrapper imitates a git that ignores GIT_NO_LAZY_FETCH, so without
-    // GIT_ALLOW_PROTOCOL the lazy fetch starts the transport; an absent marker below means something.
-    let mut control = Command::new(&wrapper);
-    for var in INHERITED_GIT_ENV {
-        control.env_remove(var);
-    }
-    control
-        .env_remove("GIT_ALLOW_PROTOCOL")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .arg("-C")
-        .arg(&clone)
-        .args(["ls-files", "-z", "--recurse-submodules"])
-        .output()
-        .unwrap();
-    assert!(
-        marker.exists(),
-        "control: the transport never started, test proves nothing"
-    );
-    fs::remove_file(&marker).unwrap();
+    let output = fixture.fini_check(&clone, &[]);
+    fixture.assert_rescue_failed_without_transport(&output);
+}
 
-    let mut search_path = std::ffi::OsString::from(&wrapper_dir);
-    search_path.push(":");
-    search_path.push(&path_var);
-    let output = fini_cmd()
-        .env("PATH", search_path)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .arg("--check")
-        .arg(&clone)
-        .output()
-        .unwrap();
-    let stdout = stdout_of(&output);
-    let stderr = stderr_of(&output);
+#[cfg(unix)]
+#[test]
+fn test_rescue_does_not_start_transport_for_empty_helper_name_remote() {
+    let fixture = LazyFetchFixture::new();
+    let alias = fixture.transport_alias();
+    let settings = [("remote.origin.url", "::x"), ("alias.remote-", &alias)];
+    let controlled = fixture.clone_with("control", &settings);
+    let clone = fixture.clone_with("clone", &settings);
+
+    fixture.control(&controlled, &[("GIT_ALLOW_PROTOCOL", "")]);
+    fixture.assert_control_ran_transport();
+
+    let output = fixture.fini_check(&clone, &[]);
+    fixture.assert_rescue_failed_without_transport(&output);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_rescue_does_not_start_transport_for_empty_vcs_remote() {
+    let fixture = LazyFetchFixture::new();
+    let alias = fixture.transport_alias();
+    let settings = [("remote.origin.vcs", ""), ("alias.remote-", &alias)];
+    let controlled = fixture.clone_with("control", &settings);
+    let clone = fixture.clone_with("clone", &settings);
+
+    fixture.control(&controlled, &[("GIT_ALLOW_PROTOCOL", "")]);
+    fixture.assert_control_ran_transport();
+
+    let output = fixture.fini_check(&clone, &[]);
+    fixture.assert_rescue_failed_without_transport(&output);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_rescue_does_not_download_bundle_uri_when_git_ignores_no_lazy_fetch() {
+    let fixture = LazyFetchFixture::new();
+    let settings = [("fetch.bundleURI", "https://127.0.0.1:1/x")];
+    let controlled = fixture.clone_with("control", &settings);
+    let clone = fixture.clone_with("clone", &settings);
+    let control_trace = fixture.scratch.path().join("control-trace");
+    let fini_trace = fixture.scratch.path().join("fini-trace");
+
+    fixture.control(
+        &controlled,
+        &[("GIT_TRACE", control_trace.to_str().unwrap())],
+    );
+    let control_log = fs::read_to_string(&control_trace).unwrap_or_default();
     assert!(
-        !marker.exists(),
-        "git ls-files started a transport program from the repo-local remote config: {stdout:?} {stderr:?}"
+        control_log.contains("remote-https"),
+        "control: git never tried the bundle download, test proves nothing: {control_log:?}"
     );
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "the TODO must fail --check even when the rescue's git call fails: {stdout:?} {stderr:?}"
+
+    let output = fixture.fini_check(&clone, &[("GIT_TRACE", fini_trace.to_str().unwrap())]);
+    let fini_log = fs::read_to_string(&fini_trace).unwrap_or_default();
+    assert!(
+        !fini_log.is_empty(),
+        "the trace must show git ran, or the absence below means nothing"
     );
     assert!(
-        stdout.contains("todo.txt") && stdout.contains("TODO"),
-        "the ordinary file's TODO must still be reported: {stdout:?} {stderr:?}"
+        !fini_log.contains("remote-https"),
+        "git ls-files started a bundle download: {fini_log:?}"
     );
-    assert!(
-        stderr.contains("`git ls-files` failed"),
-        "the refused fetch must surface as the ls-files warning: {stderr:?}"
-    );
+    fixture.assert_rescue_failed_without_transport(&output);
 }
 
 #[test]
