@@ -2,7 +2,10 @@ use super::exclude::AnchoredExcludes;
 use super::hidden::Hidden;
 use super::location::{CanonicalParentCache, DirectoryListings, dedup_key};
 use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher;
+use std::hash::Hasher;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -104,6 +107,10 @@ pub(super) fn strip_inherited_git_env(command: &mut Command) {
     }
 }
 
+fn unguessable_protocol_name() -> String {
+    format!("{:016x}", RandomState::new().build_hasher().finish())
+}
+
 // Empty on any git failure; it warns only when a real git repo exists (has_real_git_repo),
 // because this security fallback must fail loud, not silently disable itself.
 fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
@@ -115,10 +122,21 @@ fn git_tracked_files_relative(root: &Path) -> Vec<PathBuf> {
         // this call is a read-only supplement to the walk, not something
         // that should ever shell out further or wait on a lock. Likewise a
         // partial-clone lazy fetch would run a fetch, and with it any
-        // repo-configured transport command.
-        .args(["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor="])
+        // repo-configured transport command. GIT_NO_LAZY_FETCH alone is not enough:
+        // older git (2.39.3 and 2.45.0, for example) ignores it when fetching. The allow list
+        // holds a random name because a repository's config can name a transport after any fixed
+        // value, the empty one included; fetch.bundleURI is downloaded without consulting the list.
+        .args([
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.useBuiltinFSMonitor=",
+            "-c",
+            "fetch.bundleURI=",
+        ])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", unguessable_protocol_name())
         .arg("-C")
         .arg(root)
         .args(["ls-files", "-z", "--recurse-submodules"])
