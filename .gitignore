@@ -1,7 +1,8 @@
 /target
 
-# Claude Code: override user-global .claude/ ignore so project-scoped config (skills, etc.) is trackable,
+# Claude Code: override user-global .claude/* ignore so project-scoped config (skills, etc.) is trackable,
 # while keeping session-local state ignored.
-!.claude/
+!.claude/settings.json
+!.claude/skills/
 .claude/plans/
 .claude/settings.local.json
